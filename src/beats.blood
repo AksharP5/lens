@@ -1,0 +1,300 @@
+/// Attention: turning focus, cues and geometry into the few things a viewer should be shown.
+///
+/// Focus in a real recording is noisy. It flickers over every row the pointer crosses and says nothing
+/// while a page loads. A *beat* is what is left once that is cleaned up: one target, the time it
+/// matters, the box that must be visible and how long it takes to read.
+namespace lens
+
+/// A target has to keep focus this long to count, unless a cue says it was deliberate.
+priv const SETTLE_MS: f64 = 650.0
+/// Where the recorder marks the deliberate moments, mere focus has to last longer.
+priv const HOVER_MS: f64 = 1000.0
+/// How long to stay after a click, so its effect is seen.
+priv const LINGER_MS: f64 = 750.0
+/// How long before a click the viewer should already be looking at its target.
+priv const NOTICE_MS: f64 = 650.0
+/// A target that moves further than this is somewhere new.
+priv const MOVED: f64 = 72.0
+/// How close a popover opens to the thing that opened it.
+priv const NEARBY: f64 = 48.0
+
+@derive(Copy)
+pub struct Beat {
+    /// The target, or `None` for the whole scene.
+    pub id: Option<u32>
+    pub start_ms: f64
+    pub end_ms: f64
+    /// When the target first shows, which can be after attention moves to it.
+    pub seen_ms: f64
+    /// The camera should have arrived by now.
+    pub due_ms: f64
+    /// The camera may not leave before this: a click is landing, or its effect is.
+    pub busy_ms: f64
+    /// How long it takes to read.
+    pub need_ms: f64
+    /// All of the target, and the part that can't be cropped.
+    pub full: Rect
+    pub core: Rect
+    /// The type size to keep legible, in CSS pixels.
+    pub size: f64
+    /// A framing fixed by hand.
+    pub pin: Option<Pin>
+}
+
+/// Attention on one id for a while. `sure` spans hold a cue.
+@derive(Copy)
+priv struct Span { id: Option<u32>, start: f64, end: f64, sure: bool }
+
+/// Focus changes and cues in time order; the latest wins until the next.
+priv fn spans_of(t: Take) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let end = t.duration_ms.to_f64()
+    let next_cue: u64 = 0
+    let last: Option<u32> = .None
+    for s in t.snapshots {
+        let at = s.t_ms.to_f64()
+        while next_cue < t.cues.len() && t.cues[next_cue].t_ms.to_f64() < at {
+            let c = t.cues.get_view(next_cue) ?? break
+            out.push(Span { id: .Some(c.id), start: c.t_ms.to_f64(), end, sure: true })
+            next_cue += 1
+        }
+        if s.focus != last || out.is_empty() {
+            out.push(Span { id: s.focus, start: at, end, sure: false })
+            last = s.focus
+        }
+    }
+    while next_cue < t.cues.len() {
+        let c = t.cues.get_view(next_cue) ?? break
+        if c.t_ms < t.duration_ms { out.push(Span { id: .Some(c.id), start: c.t_ms.to_f64(), end, sure: true }) }
+        next_cue += 1
+    }
+    for i in 0..out.len() { if i + 1 < out.len() { out[i].end = out[i + 1].start } }
+    out
+}
+
+/// Joins neighbours that share a target.
+priv fn joined(spans: [Span]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in spans {
+        let n = out.len()
+        if n > 0 && out[n - 1].id == s.id {
+            out[n - 1].end = s.end
+            out[n - 1].sure = out[n - 1].sure || s.sure
+        } else { out.push(s) }
+    }
+    out
+}
+
+/// Drops passing glances, shortest first. The time goes to a deliberate span that follows, because
+/// the hand was already on its way there, or else to the span before.
+priv fn without_glances(spans: [Span], settle: f64) -> Vec<Span> {
+    let s = joined(spans)
+    loop {
+        let worst: u64 = 0
+        let least = settle
+        for i in 0..s.len() {
+            let long = s[i].end - s[i].start
+            let glance = !s[i].sure && (s[i].id is .None || long < settle)
+            let weight = if s[i].id is .None { long.min(settle - 1.0) } else { long }
+            if glance && weight < least && i > 0 {
+                worst = i
+                least = weight
+            }
+        }
+        if worst == 0 { break s }
+        let next = worst + 1 < s.len() && (s[worst + 1].sure || s[worst - 1].id is .None)
+        s[worst].id = if next { s[worst + 1].id } else { s[worst - 1].id }
+        s = joined(s)
+    }
+}
+
+/// A target's box in one snapshot, for `long` milliseconds.
+@derive(Copy)
+priv struct Sight { at: f64, long: f64, full: Rect, core: Rect, size: f64, chars: u64, over: Option<Rect> }
+
+/// The part of `e` that must be visible. A wide row can lose its right-hand side, but not the words
+/// that say which row it is.
+priv fn core_of(els: [Element], i: u64, f: Faces) -> (Rect, f64, u64) {
+    let e: view Element = els[i]
+    if !e.text.is_empty() { return (e.reading_box(f), e.type_size(), e.text.len()) }
+    // Its words are drawn on top of it, so look at what it contains.
+    let best: Option<Rect> = .None
+    let score = 0.0
+    let size = e.type_size()
+    let chars: u64 = 0
+    for k in i + 1..els.len() {
+        let c: view Element = els[k]
+        if c.text.is_empty() || !e.rect.holds(c.rect, 2.0) { continue }
+        let s = c.type_size() * c.type_size() * c.text.len().to_f64().min(40.0)
+        if s > score {
+            score = s
+            best = .Some(c.reading_box(f))
+            size = c.type_size()
+            chars = c.text.len()
+        }
+    }
+    let words = best ?? return (e.rect, size, 0)
+    // Keep from the leading edge, where the icon and number are, to the end of the words.
+    (Rect { x: e.rect.x, y: e.rect.y, w: (words.right() + 16.0).min(e.rect.right()) - e.rect.x, h: e.rect.h }, size, chars)
+}
+
+/// A popover that opened beside or over the target: something in front that hides words behind it.
+priv fn popover(t: Take, els: [Element], i: u64) -> Option<Rect> {
+    let target = els[i].rect
+    let near = Rect { x: target.x - NEARBY, y: target.y - NEARBY, w: target.w + NEARBY * 2.0, h: target.h + NEARBY * 2.0 }
+    let found: Option<Rect> = .None
+    for k in i + 1..els.len() {
+        let r = els[k].rect
+        if r.w * r.h > t.width * t.height * 0.5 || target.holds(r, 2.0) || r.covered(near) <= 0.0 { continue }
+        if found is .Some(have) { if have.holds(r, 2.0) { continue } }
+        for b in 0..k {
+            let under: view Element = els[b]
+            if under.text.is_empty() || under.rect.covered(r) < 0.6 { continue }
+            found = .Some(if found is .Some(have) { have.union(r) } else { r })
+            break
+        }
+    }
+    found
+}
+
+priv fn sights(t: Take, f: Faces, id: u32, start: f64, end: f64) -> Vec<Sight> {
+    let out: Vec<Sight> = []
+    for s in t.index_at(start.to_u64())..t.snapshots.len() {
+        let snap = t.snapshots[s]
+        let from = snap.t_ms.to_f64().max(start)
+        if from >= end { break }
+        let to = if s + 1 < t.snapshots.len() { t.snapshots[s + 1].t_ms.to_f64().min(end) } else { end }
+        let els = t.at(s)
+        for i in 0..els.len() {
+            if els[i].id != id { continue }
+            let (core, size, chars) = core_of(els, i, f)
+            out.push(Sight { at: from, long: to - from, full: els[i].rect, core, size, chars, over: popover(t, els, i) })
+            break
+        }
+    }
+    out
+}
+
+/// The value that half the time lies below.
+priv fn median(sights: [Sight], pick: (Sight) -> f64) -> f64 {
+    let all: Vec<(f64, f64)> = []
+    let total = 0.0
+    for s in sights {
+        all.push((pick(s), s.long))
+        total += s.long
+    }
+    all.sort_by({ a, b => std.Ord.cmp(a.0, b.0) })
+    let sum = 0.0
+    for (v, long) in all {
+        sum += long
+        if sum * 2.0 >= total { return v }
+    }
+    0.0
+}
+
+priv fn median_box(sights: [Sight], pick: (Sight) -> Rect) -> Rect {
+    Rect {
+        x: median(sights, { s => pick(s).x }),
+        y: median(sights, { s => pick(s).y }),
+        w: median(sights, { s => pick(s).w }),
+        h: median(sights, { s => pick(s).h }),
+    }
+}
+
+priv fn strayed(a: Rect, b: Rect) -> bool {
+    let (p, q) = (a.center(), b.center())
+    (p.x - q.x).hypot(p.y - q.y) > MOVED
+}
+
+/// How long a viewer needs with `chars` of text: subtitle speed, within reason.
+priv fn reading_ms(chars: u64) -> f64 { (500.0 + chars.to_f64() * 55.0).min(2400.0) }
+
+/// Makes beats from one span, splitting it where the target settles somewhere new.
+priv fn push_beats(t: Take, s: Span, id: u32, all: [Sight], mut out: Vec<Beat>) {
+    let first: u64 = 0
+    let i: u64 = 1
+    let start = s.start
+    while i <= all.len() {
+        let split = i == all.len()
+        if !split && strayed(all[i].full, all[first].full) {
+            let stay = 0.0
+            for k in i..all.len() { if strayed(all[k].full, all[i].full) { break } else { stay += all[k].long } }
+            // A single stray snapshot is layout jitter; the median ignores it.
+            split = stay >= SETTLE_MS || (first == 0 && all[i].at - s.start < 300.0)
+        }
+        if split {
+            let part = all[first..i]
+            let end = if i == all.len() { s.end } else { all[i].at }
+            let gone = part[part.len() - 1].at + part[part.len() - 1].long
+            let full = median_box(part, { x => x.full })
+            let core = median_box(part, { x => x.core })
+            let covered = 0.0
+            let over: Option<Rect> = .None
+            for x in part {
+                if x.over is .Some(r) {
+                    covered += x.long
+                    over = .Some(if over is .Some(have) { have.union(r) } else { r })
+                }
+            }
+            if over is .Some(r) && covered >= 200.0 {
+                // Hidden under it, the target can't be shown; the popover is what there is to see.
+                core = if core.covered(r) > 0.5 { r } else { core.union(r) }
+                full = full.union(r)
+            }
+            let busy = start
+            let due = start
+            let hold: f64 = 0.0
+            for c in t.cues {
+                let at = c.t_ms.to_f64()
+                if c.id == id && at >= start && at <= end {
+                    if busy == start { due = start.max(at - NOTICE_MS) }
+                    busy = busy.max((at + LINGER_MS).min(gone.max(at)))
+                    hold = hold.max(c.hold_ms.to_f64())
+                }
+            }
+            let chars: u64 = 0
+            for x in part { if x.chars > chars { chars = x.chars } }
+            out.push(Beat {
+                id: .Some(id), start_ms: start, end_ms: end, seen_ms: part[0].at, due_ms: due, busy_ms: busy,
+                need_ms: if hold > 0.0 { hold } else { reading_ms(chars) },
+                full, core, size: median(part, { x => x.size }), pin: .None,
+            })
+            first = i
+            start = end
+        }
+        i += 1
+    }
+}
+
+/// A beat on everything, for opening and closing.
+pub fn wide_beat(t: Take, start_ms: f64, end_ms: f64) -> Beat {
+    Beat {
+        id: .None, start_ms, end_ms, seen_ms: start_ms, due_ms: start_ms, busy_ms: start_ms, need_ms: 700.0,
+        full: t.scene(), core: t.scene(), size: 0.0, pin: .None,
+    }
+}
+
+/// The take's beats, in order and without gaps.
+pub fn beats_of(t: Take, f: Faces) -> Vec<Beat> {
+    let out: Vec<Beat> = []
+    let settle = if t.cues.is_empty() { SETTLE_MS } else { HOVER_MS }
+    for s in without_glances(spans_of(t), settle) {
+        let id = s.id ?? {
+            out.push(wide_beat(t, s.start, s.end))
+            continue
+        }
+        if out.is_empty() && !s.sure && s.end - s.start < settle {
+            out.push(wide_beat(t, s.start, s.end))
+            continue
+        }
+        let all = sights(t, f, id, s.start, s.end)
+        if all.is_empty() {
+            // Cued but never on screen. Stay where we are.
+            let n = out.len()
+            if n > 0 { out[n - 1].end_ms = s.end } else { out.push(wide_beat(t, s.start, s.end)) }
+            continue
+        }
+        push_beats(t, s, id, all, mut out)
+    }
+    out
+}

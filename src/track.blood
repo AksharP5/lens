@@ -1,0 +1,101 @@
+/// The track: one camera per output frame, from the planner or from the cursor follower it replaces.
+namespace lens
+
+pub struct Track { pub format: Format, pub frames: Vec<Shown> }
+
+/// How many frames a take fills.
+pub fn frame_count(t: Take, fps: u64) -> u64 { (t.duration_ms * fps + 999) / 1000 }
+
+pub fn frame_ms(i: u64, fps: u64) -> f64 { i.to_f64() * 1000.0 / fps.to_f64() }
+
+pub fn Plan.track(p: Plan, t: Take) -> Track {
+    let fps = p.format.fps
+    Track { format: p.format, frames: [p.at(frame_ms(i, fps)) for i in 0..frame_count(t, fps)] }
+}
+
+/// How stiffly the follower chases the pointer: about what screen recorders with auto-zoom do.
+priv const CHASE: motion.Spring = motion.Spring { duration: 0.55, bounce: 0.0 }
+
+/// The baseline: a fixed zoom that chases the pointer on a critically damped spring and stops at the
+/// scene's edges. It gets whichever zoom scores best on this very take, which no recorder could know in
+/// advance.
+pub fn follow(t: Take, f: Faces, format: Format) -> Track {
+    let full = format.reading_scale(15.0)
+    let best = chase(t, format, full)
+    let top = score(t, f, best)
+    for ease in [0.9f64, 0.8, 0.7, 0.6, 0.5, 0.4] {
+        let track = chase(t, format, full * ease)
+        let s = score(t, f, track)
+        if s.read > top.read || s.read == top.read && s.seen > top.seen {
+            best = move track
+            top = s
+        }
+    }
+    best
+}
+
+/// Chases the pointer at `k` output pixels to the CSS pixel.
+priv fn chase(t: Take, format: Format, k: f64) -> Track {
+    let w = format.w.to_f64() / k
+    let h = format.h.to_f64() / k
+    let start = pointer_or_focus(t, 0.0, t.scene().center())
+    let x = motion.rest(inside(start.x, w, t.width).to_f32())
+    let y = motion.rest(inside(start.y, h, t.height).to_f32())
+    let out: Vec<Shown> = []
+    let step = 1.0 / format.fps.to_f32()
+    let last = start
+    for i in 0..frame_count(t, format.fps) {
+        let at = pointer_or_focus(t, frame_ms(i, format.fps), last)
+        last = at
+        motion.retarget(mut x, inside(at.x, w, t.width).to_f32())
+        motion.retarget(mut y, inside(at.y, h, t.height).to_f32())
+        out.push(Shown { cam: Camera { x: x.x.to_f64(), y: y.x.to_f64(), w }, under: .None, mix: 1.0 })
+        let _ = motion.advance(mut x, CHASE, step, 0.0)
+        let _ = motion.advance(mut y, CHASE, step, 0.0)
+    }
+    Track { format, frames: out }
+}
+
+/// The middle of a view `span` long that stays on a scene `edge` long.
+priv fn inside(at: f64, span: f64, edge: f64) -> f64 {
+    if span >= edge { edge * 0.5 } else { at.clamp(span * 0.5, edge - span * 0.5) }
+}
+
+priv fn pointer_or_focus(t: Take, ms: f64, fallback: Point) -> Point {
+    if t.cursor_at(ms) is .Some(p) { return p }
+    let i = t.index_at(ms.to_u64())
+    let id = t.snapshots[i].focus ?? return fallback
+    for e in t.at(i) { if e.id == id { return e.rect.center() } }
+    fallback
+}
+
+/// The track as JSON: the shots, then `[x, y, width]` for every frame.
+pub fn write_track(track: Track, p: Plan) -> std.bytes.Bytes {
+    let f = track.format
+    let out = std.bytes.Bytes.with_capacity(track.frames.len() * 28 + 2048)
+    out.push_str("{\"version\":1,\"width\":${f.w},\"height\":${f.h},\"fps\":${f.fps},\"shots\":[")
+    for i in 0..p.shots.len() {
+        let s = p.shots[i]
+        out.push_str(if i == 0 { "\n" } else { ",\n" })
+        out.push_str("{\"arriveMs\":")
+        push_num(mut out, s.arrive_ms)
+        push_field(mut out, "leaveMs", s.leave_ms)
+        push_field(mut out, "x", s.cam.x)
+        push_field(mut out, "y", s.cam.y)
+        push_field(mut out, "w", s.cam.w)
+        out.push_byte('}')
+    }
+    out.push_str("\n],\"frames\":[")
+    for i in 0..track.frames.len() {
+        let c = track.frames[i].cam
+        out.push_str(if i == 0 { "\n[" } else if i % 6 == 0 { ",\n[" } else { ",[" })
+        push_num(mut out, c.x)
+        out.push_byte(',')
+        push_num(mut out, c.y)
+        out.push_byte(',')
+        push_num(mut out, c.w)
+        out.push_byte(']')
+    }
+    out.push_str("\n]}\n")
+    out
+}

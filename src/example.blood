@@ -1,0 +1,295 @@
+/// The bundled take: someone finds "Offline sync" in an issue tracker, marks it fixed and goes back.
+///
+/// It is messy on purpose, the way real recordings are. The pointer trembles, wanders while its owner
+/// reads and overshoots small targets; focus flickers over every row it crosses; the list reflows on
+/// each keystroke. All of it comes from a fixed seed, so the take is the same on every machine.
+namespace lens
+
+priv const WIDE: f64 = 1440.0
+priv const TALL: f64 = 900.0
+priv const SIDE: f64 = 232.0
+priv const LENGTH_MS: u64 = 15_000
+
+priv const TYPED: str = "Offline"
+/// When each letter of `TYPED` lands.
+priv const KEYS_MS: [u64; 7] = [2520, 2690, 2810, 3060, 3190, 3420, 3530]
+
+priv const SEARCH_MS: u64 = 2200
+priv const OPEN_MS: u64 = 5150
+priv const MENU_MS: u64 = 7900
+priv const PICK_MS: u64 = 9150
+priv const BACK_MS: u64 = 11_150
+
+priv struct Issue { id: str, code: str, title: str, tag: str, tag_tone: Tone, who: str, age: str, tone: Tone }
+
+priv const ISSUES: [Issue; 12] = [
+    Issue { id: "row-150", code: "TRK-150", title: "Invite link opens the wrong workspace", tag: "Bug", tag_tone: .Danger, who: "MO", age: "2h", tone: .Plain }
+    Issue { id: "row-149", code: "TRK-149", title: "Offline banner flickers on wake", tag: "Bug", tag_tone: .Danger, who: "JT", age: "5h", tone: .Warning }
+    Issue { id: "row-147", code: "TRK-147", title: "Keyboard shortcuts for triage", tag: "Feature", tag_tone: .Accent, who: "AS", age: "1d", tone: .Plain }
+    Issue { id: "row-146", code: "TRK-146", title: "Export a view as CSV", tag: "Feature", tag_tone: .Accent, who: "RB", age: "1d", tone: .Success }
+    Issue { id: "row-144", code: "TRK-144", title: "Comments lose their draft on refresh", tag: "Bug", tag_tone: .Danger, who: "MO", age: "2d", tone: .Warning }
+    Issue { id: "issue", code: "TRK-142", title: "Offline sync", tag: "Feature", tag_tone: .Accent, who: "JT", age: "3d", tone: .Plain }
+    Issue { id: "row-141", code: "TRK-141", title: "Dark mode for shared boards", tag: "Design", tag_tone: .Warning, who: "AS", age: "3d", tone: .Success }
+    Issue { id: "row-139", code: "TRK-139", title: "Show who is typing in a thread", tag: "Feature", tag_tone: .Accent, who: "RB", age: "4d", tone: .Plain }
+    Issue { id: "row-138", code: "TRK-138", title: "Queue edits made while offline", tag: "Feature", tag_tone: .Accent, who: "JT", age: "4d", tone: .Plain }
+    Issue { id: "row-136", code: "TRK-136", title: "Faster search on large workspaces", tag: "Speed", tag_tone: .Success, who: "MO", age: "5d", tone: .Success }
+    Issue { id: "row-133", code: "TRK-133", title: "Notifications arrive twice on mobile", tag: "Bug", tag_tone: .Danger, who: "AS", age: "6d", tone: .Plain }
+    Issue { id: "row-131", code: "TRK-131", title: "Remember the last opened view", tag: "Design", tag_tone: .Warning, who: "RB", age: "1w", tone: .Plain }
+]
+
+priv const BODY: [str; 5] = [
+    "Edits made on a train or a plane should never be lost."
+    "Keep a local queue of changes and replay it, in order,"
+    "as soon as the connection returns. If someone else"
+    "touched the same field, keep both versions and ask."
+    "Show one quiet line while offline. No dialogs."
+]
+
+/// A stage being filled for one snapshot. `rise` slides content up as it enters.
+priv struct Stage { names: Map<str, u32>, take: Take, rise: f64 }
+
+priv fn Stage.name(mut s: Stage, id: str) -> u32 {
+    if s.names.get_view_str(id) is .Some(n) { return n.to_owned() }
+    let n = s.take.names.len().to_u32()
+    s.names.insert(id.clone(), n)
+    s.take.names.push(id.clone())
+    n
+}
+
+priv fn Stage.put(mut s: Stage, name: str, role: Role, tone: Tone, x: f64, y: f64, w: f64, h: f64, size: f64, text: str) {
+    let id = s.name(name)
+    s.take.elements.push(Element { id, rect: Rect { x, y: y + s.rise, w, h }, text: text.clone(), role, tone, size })
+}
+
+priv fn put_side(mut s: Stage) {
+    s.put("side", .Panel, .Muted, 0.0, 0.0, SIDE, TALL, 0.0, "")
+    s.put("brand", .Title, .Plain, 24.0, 22.0, 160.0, 24.0, 16.0, "Tracker")
+    let nav: [str; 5] = ["Inbox", "My issues", "All issues", "Roadmap", "Settings"]
+    for i in 0..5 {
+        let y = 72.0 + i.to_f64() * 36.0
+        if i == 2 { s.put("nav-active", .Button, .Plain, 12.0, y, SIDE - 24.0, 32.0, 0.0, "") }
+        s.put("nav-$i", .Label, if i == 2 { .Plain } else { .Muted }, 24.0, y + 6.0, 160.0, 20.0, 14.0, nav[i])
+    }
+}
+
+priv fn put_row(mut s: Stage, issue: Issue, y: f64, lit: bool, fixed: bool) {
+    let id = issue.id
+    let tone: Tone = if fixed { .Success } else { issue.tone }
+    s.put(id, .Row, if lit { .Accent } else { .Plain }, SIDE + 24.0, y, WIDE - SIDE - 48.0, 52.0, 0.0, "")
+    s.put("$id-status", .Status, tone, SIDE + 40.0, y + 17.0, 18.0, 18.0, 0.0, "")
+    s.put("$id-code", .Label, .Muted, SIDE + 74.0, y + 16.0, 70.0, 20.0, 13.0, issue.code)
+    s.put("$id-title", .Label, .Plain, SIDE + 152.0, y + 15.0, 420.0, 22.0, 15.0, issue.title)
+    s.put("$id-tag", .Badge, issue.tag_tone, 1180.0, y + 14.0, 78.0, 24.0, 12.0, issue.tag)
+    s.put("$id-who", .Avatar, .Muted, 1296.0, y + 13.0, 26.0, 26.0, 10.0, issue.who)
+    s.put("$id-age", .Label, .Muted, 1352.0, y + 16.0, 40.0, 20.0, 13.0, issue.age)
+}
+
+/// The rows a search for the first `typed` letters of "Offline" leaves.
+priv fn matches(issue: Issue, typed: u64) -> bool {
+    typed == 0 || issue.title.lower().contains(TYPED[0..typed].lower())
+}
+
+priv fn put_list(mut s: Stage, typed: u64, searching: bool, hover: str, fixed: bool) {
+    s.put("heading", .Title, .Plain, SIDE + 32.0, 24.0, 300.0, 34.0, 24.0, "All issues")
+    s.put("search", .Input, if searching { .Accent } else { .Plain }, SIDE + 24.0, 80.0, 440.0, 44.0, 15.0,
+        if typed == 0 && !searching { "Search issues" } else { TYPED[0..typed] })
+    s.put("new", .Button, .Accent, 1284.0, 80.0, 124.0, 44.0, 14.0, "New issue")
+    let y = 144.0
+    for issue in ISSUES {
+        if matches(issue, typed) {
+            put_row(mut s, issue, y, hover == issue.id, fixed && issue.id == "issue")
+            y += 52.0
+        }
+    }
+}
+
+priv fn put_property(mut s: Stage, id: str, y: f64, name: str, value: str) {
+    s.put("$id-name", .Label, .Muted, 1088.0, y + 9.0, 90.0, 20.0, 13.0, name)
+    s.put(id, .Button, .Plain, 1192.0, y, 192.0, 38.0, 14.0, value)
+}
+
+/// `menu` is how far the status menu has opened, from 0 to 1.
+priv fn put_detail(mut s: Stage, menu: f64, option: u64, fixed: bool) {
+    s.put("back", .Button, .Plain, SIDE + 24.0, 24.0, 128.0, 38.0, 14.0, "All issues")
+    s.put("detail-code", .Label, .Muted, SIDE + 32.0, 96.0, 90.0, 20.0, 14.0, "TRK-142")
+    s.put("detail-title", .Title, .Plain, SIDE + 32.0, 122.0, 420.0, 48.0, 34.0, "Offline sync")
+    for i in 0..5 { s.put("body-$i", .Label, .Plain, SIDE + 32.0, 194.0 + i.to_f64() * 30.0, 560.0, 24.0, 16.0, BODY[i]) }
+    s.put("activity", .Title, .Plain, SIDE + 32.0, 388.0, 200.0, 24.0, 15.0, "Activity")
+    s.put("log-0-who", .Avatar, .Muted, SIDE + 32.0, 430.0, 26.0, 26.0, 10.0, "JT")
+    s.put("log-0", .Label, .Muted, SIDE + 70.0, 433.0, 420.0, 20.0, 14.0, "Jun opened this 3 days ago")
+    s.put("log-1-who", .Avatar, .Muted, SIDE + 32.0, 472.0, 26.0, 26.0, 10.0, "MO")
+    s.put("log-1", .Label, .Muted, SIDE + 70.0, 475.0, 420.0, 20.0, 14.0, "Mina added this to the spring plan")
+    if fixed {
+        s.put("log-2-who", .Avatar, .Success, SIDE + 32.0, 514.0, 26.0, 26.0, 10.0, "AS")
+        s.put("log-2", .Label, .Plain, SIDE + 70.0, 517.0, 420.0, 20.0, 14.0, "You changed the status to Fixed")
+    }
+    s.put("props", .Panel, .Muted, 1064.0, 96.0, 344.0, 262.0, 0.0, "")
+    s.put("status-name", .Label, .Muted, 1088.0, 129.0, 90.0, 20.0, 13.0, "Status")
+    s.put("status", .Button, if fixed { .Success } else { .Plain }, 1192.0, 120.0, 192.0, 38.0, 14.0, if fixed { "Fixed" } else { "Open" })
+    put_property(mut s, "priority", 174.0, "Priority", "High")
+    put_property(mut s, "assignee", 228.0, "Assignee", "Jun Tanaka")
+    put_property(mut s, "cycle", 282.0, "Cycle", "Spring")
+    if menu > 0.0 {
+        let options: [str; 4] = ["Open", "In progress", "Fixed", "Closed"]
+        s.put("menu", .Menu, .Plain, 1192.0, 166.0, 192.0, 168.0 * menu, 0.0, "")
+        for i in 0..4 {
+            let y = 174.0 + i.to_f64() * 38.0
+            if y + 34.0 < 166.0 + 168.0 * menu {
+                if i == option { s.put("option-active", .Button, .Muted, 1198.0, y, 180.0, 36.0, 0.0, "") }
+                s.put("option-$i", .Label, .Plain, 1212.0, y + 8.0, 150.0, 20.0, 14.0, options[i])
+            }
+        }
+    }
+}
+
+/// A repeatable number in `[-1, 1)` for `n`.
+@overflow(wrap)
+priv fn rough(n: u64) -> f64 {
+    let z = n * 0x9E37_79B9_7F4A_7C15 + 0x1234_5678_9ABC_DEF1
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z = z ^ (z >> 31)
+    (z >> 11).to_f64() / 4_503_599_627_370_496.0 - 1.0
+}
+
+/// Smooth noise in about `[-1, 1]` that changes on the scale of `period_ms`.
+priv fn drift(ms: f64, period_ms: f64, seed: u64) -> f64 {
+    let at = ms / period_ms
+    let i = at.floor()
+    let u = at - i
+    let k = i.to_u64() + seed * 7919
+    std.f64.lerp(rough(k), rough(k + 1), u * u * (3.0 - 2.0 * u))
+}
+
+@derive(Copy)
+priv struct Stop { t_ms: f64, x: f64, y: f64, roam: f64 }
+
+/// Where the hand was heading, and how much it roamed once there.
+priv const HAND: [Stop; 24] = [
+    Stop { t_ms: 0.0, x: 905.0, y: 640.0, roam: 14.0 }
+    Stop { t_ms: 620.0, x: 890.0, y: 610.0, roam: 26.0 }
+    Stop { t_ms: 1150.0, x: 1010.0, y: 420.0, roam: 30.0 }
+    Stop { t_ms: 1850.0, x: 372.0, y: 88.0, roam: 9.0 }
+    Stop { t_ms: 2080.0, x: 404.0, y: 104.0, roam: 2.0 }
+    Stop { t_ms: 2700.0, x: 452.0, y: 128.0, roam: 12.0 }
+    Stop { t_ms: 3500.0, x: 610.0, y: 236.0, roam: 34.0 }
+    Stop { t_ms: 3900.0, x: 760.0, y: 330.0, roam: 40.0 }
+    Stop { t_ms: 4450.0, x: 486.0, y: 252.0, roam: 14.0 }
+    Stop { t_ms: 4850.0, x: 458.0, y: 222.0, roam: 3.0 }
+    Stop { t_ms: 5300.0, x: 470.0, y: 230.0, roam: 14.0 }
+    Stop { t_ms: 5800.0, x: 690.0, y: 258.0, roam: 46.0 }
+    Stop { t_ms: 6500.0, x: 520.0, y: 318.0, roam: 48.0 }
+    Stop { t_ms: 7000.0, x: 730.0, y: 300.0, roam: 36.0 }
+    Stop { t_ms: 7480.0, x: 1322.0, y: 122.0, roam: 9.0 }
+    Stop { t_ms: 7780.0, x: 1262.0, y: 140.0, roam: 2.0 }
+    Stop { t_ms: 8250.0, x: 1270.0, y: 206.0, roam: 8.0 }
+    Stop { t_ms: 8640.0, x: 1290.0, y: 308.0, roam: 6.0 }
+    Stop { t_ms: 9000.0, x: 1256.0, y: 268.0, roam: 2.0 }
+    Stop { t_ms: 9700.0, x: 1180.0, y: 330.0, roam: 34.0 }
+    Stop { t_ms: 10_250.0, x: 860.0, y: 470.0, roam: 40.0 }
+    Stop { t_ms: 10_880.0, x: 306.0, y: 34.0, roam: 5.0 }
+    Stop { t_ms: 11_100.0, x: 322.0, y: 44.0, roam: 2.0 }
+    Stop { t_ms: 12_100.0, x: 560.0, y: 420.0, roam: 26.0 }
+]
+
+/// The pointer at `ms`: quick between stops, never quite still at them.
+priv fn hand_at(ms: f64) -> Point {
+    let i: u64 = 0
+    while i + 1 < HAND.len() && HAND[i + 1].t_ms <= ms { i += 1 }
+    let a = HAND[i]
+    let b = if i + 1 < HAND.len() { HAND[i + 1] } else { a }
+    let u = if b.t_ms > a.t_ms { ((ms - a.t_ms) / (b.t_ms - a.t_ms)).clamp(0.0, 1.0) } else { 1.0 }
+    let e = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    let roam = std.f64.lerp(a.roam, b.roam, e)
+    let bow = (u * std.f64.PI).sin() * 0.09
+    Point {
+        x: std.f64.lerp(a.x, b.x, e) - (b.y - a.y) * bow + drift(ms, 240.0, 1) * roam + drift(ms, 47.0, 2) * 1.6,
+        y: std.f64.lerp(a.y, b.y, e) + (b.x - a.x) * bow + drift(ms, 210.0, 3) * roam * 0.7 + drift(ms, 53.0, 4) * 1.6,
+    }
+}
+
+/// The row under the pointer, if the list is showing and it is over one.
+priv fn hovered(at: Point, typed: u64) -> str {
+    let y = 144.0
+    for issue in ISSUES {
+        if matches(issue, typed) {
+            if at.y >= y && at.y < y + 52.0 && at.x > SIDE + 24.0 { return issue.id.clone() }
+            y += 52.0
+        }
+    }
+    ""
+}
+
+/// Appends the scene at `ms`.
+priv fn snap(mut s: Stage, ms: u64) {
+    let at = hand_at(ms.to_f64())
+    let first = s.take.elements.len()
+    let typed: u64 = 0
+    for k in KEYS_MS { if k <= ms { typed += 1 } }
+    let on_detail = ms >= OPEN_MS && ms < BACK_MS
+    let entered = if on_detail { ms - OPEN_MS } else if ms >= BACK_MS { ms - BACK_MS } else { 1000 }
+    let left = 1.0 - (entered.to_f64() / 200.0).min(1.0)
+    let focus: str = ""
+    put_side(mut s)
+    s.rise = 14.0 * left * left * left
+    if on_detail {
+        let open = if ms >= MENU_MS && ms < PICK_MS { ((ms - MENU_MS).to_f64() / 120.0 + 0.15).min(1.0) } else { 0.0 }
+        let option = ((at.y - 174.0) / 38.0).max(0.0).to_u64()
+        put_detail(mut s, open, option, ms >= PICK_MS)
+        focus = if ms >= 7420 && ms < PICK_MS + 900 { "status" } else if ms >= 10_700 { "back" } else { "detail-title" }
+    } else {
+        // The query is cleared on the way back, so the whole list returns with the fix in place.
+        let shown = if ms >= BACK_MS { 0 } else { typed }
+        let searching = ms >= SEARCH_MS && ms < 3750
+        let hover = hovered(at, shown)
+        put_list(mut s, shown, searching, hover, ms >= BACK_MS)
+        focus = if ms >= BACK_MS + 250 { "issue" } else if searching { "search" } else { hover }
+    }
+    s.rise = 0.0
+    let count = s.take.elements.len() - first
+    let focus_id: Option<u32> = if focus.is_empty() { .None } else { .Some(s.name(focus)) }
+    s.take.snapshots.push(Snapshot { t_ms: ms, first, count, focus: focus_id })
+}
+
+/// Whether two moments look the same, so the second needs no snapshot.
+priv fn same_scene(t: Take, a: Snapshot, b: Snapshot) -> bool {
+    if a.count != b.count || a.focus != b.focus { return false }
+    for i in 0..a.count {
+        let (p, q) = (t.elements.get_view(a.first + i), t.elements.get_view(b.first + i))
+        if p is .Some(x) && q is .Some(y) {
+            if x.id != y.id || x.rect != y.rect || x.tone != y.tone || x.text != y.text { return false }
+        }
+    }
+    true
+}
+
+pub fn example_take() -> Take {
+    let s = Stage {
+        names: Map.new(), rise: 0.0,
+        take: Take { width: WIDE, height: TALL, duration_ms: LENGTH_MS, names: [], elements: [], snapshots: [], cues: [], cursor: [] },
+    }
+    let ms: u64 = 0
+    while ms <= LENGTH_MS {
+        s.take.cursor.push(Sample { t_ms: ms, at: hand_at(ms.to_f64()) })
+        let n = s.take.snapshots.len()
+        let kept = s.take.elements.len()
+        snap(mut s, ms)
+        if n > 0 && same_scene(s.take, s.take.snapshots[n - 1], s.take.snapshots[n]) {
+            s.take.snapshots.truncate(n)
+            s.take.elements.truncate(kept)
+        }
+        ms += 20
+    }
+    let steps: [(u64, str, Action, str); 5] = [
+        (SEARCH_MS, "search", .Click, "Find the issue"),
+        (OPEN_MS, "issue", .Click, "Open it"),
+        (MENU_MS, "status", .Click, "Mark it fixed"),
+        (PICK_MS, "status", .Click, ""),
+        (BACK_MS, "back", .Click, "Back to the list"),
+    ]
+    for (t_ms, id, action, label) in steps {
+        let id = s.name(id)
+        s.take.cues.push(Cue { t_ms, id, action, hold_ms: 0, label: label.clone() })
+    }
+    move s.take
+}

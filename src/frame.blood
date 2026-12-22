@@ -1,0 +1,116 @@
+/// Framing: where to stand to show a target well in a given shape of screen.
+namespace lens
+
+/// The output picture and the parts of it that must stay clear.
+@derive(Copy, Eq, Show)
+pub struct Format {
+    pub w: u64
+    pub h: u64
+    pub fps: u64
+    /// The safe area, as fractions of the picture. Captions and phone controls live outside it.
+    pub safe: Rect
+    /// The smallest comfortable type, in output pixels.
+    pub legible: f64
+}
+
+/// A framing fixed by hand: these boxes, this zoom, or both. Zoom 1 fits the whole scene.
+@derive(Copy, Eq, Show)
+pub struct Pin { pub zoom: Option<f64> }
+
+pub fn Format.portrait(f: Format) -> bool { f.h > f.w }
+
+/// The format for a picture of `w` by `h`. `captions` keeps a band clear for them.
+pub fn Format.of(w: u64, h: u64, fps: u64, captions: bool) -> Format {
+    let band = if captions { 0.09 } else { 0.0 }
+    let short = (if w < h { w } else { h }).to_f64()
+    if h > w {
+        // Phone apps draw their own controls over the top and the bottom.
+        let safe = Rect { x: 0.055, y: 0.12, w: 0.89, h: 0.70 - band }
+        return Format { w, h, fps, safe, legible: short * 0.036 }
+    }
+    let safe = Rect { x: 0.05, y: 0.07, w: 0.90, h: 0.86 - band }
+    Format { w, h, fps, safe, legible: short * 0.030 }
+}
+
+/// How much of the safe area a target may fill before it feels cramped.
+priv const ROOM: f64 = 0.86
+/// Pushing in past this shows less without reading better.
+priv const CLOSEST: f64 = 3.4
+/// How much backdrop may show past the window's edge, as a fraction of the view.
+priv const PEEK: f64 = 0.06
+
+/// Output pixels per CSS pixel.
+pub fn Format.scale(f: Format, cam: Camera) -> f64 { f.w.to_f64() / cam.w }
+
+/// The scale at which all of `scene` fits, with a margin.
+priv fn Format.wide_scale(f: Format, scene: Rect) -> f64 {
+    (f.w.to_f64() / scene.w).min(f.h.to_f64() / scene.h) * 0.93
+}
+
+/// How close `cam` stands, where 1 fits the whole scene. Edit files use the same unit.
+pub fn Format.zoom(f: Format, scene: Rect, cam: Camera) -> f64 { f.scale(cam) / f.wide_scale(scene) }
+
+/// The scale at which `b` fills its share of the safe area.
+priv fn Format.fit(f: Format, b: Rect) -> f64 {
+    (f.w.to_f64() * f.safe.w * ROOM / b.w.max(1.0)).min(f.h.to_f64() * f.safe.h * ROOM / b.h.max(1.0))
+}
+
+/// The scale that makes `size` type comfortable, a touch above the minimum.
+pub fn Format.reading_scale(f: Format, size: f64) -> f64 {
+    if size <= 0.0 { return 0.0 }
+    (f.legible * 1.12 / size).min(CLOSEST)
+}
+
+/// The middle of one axis of the view, `span` CSS pixels long with its safe part from `a` to `b` (as
+/// fractions): centred on `full` as far as `core` and the edges of the scene allow.
+priv fn settle(core0: f64, core1: f64, full0: f64, full1: f64, span: f64, a: f64, b: f64, edge: f64) -> f64 {
+    // `off` is how far the safe area's middle sits from the view's.
+    let off = ((a + b) * 0.5 - 0.5) * span
+    let gap = (((b - a) * span - (core1 - core0)) * 0.5).max(0.0) * 0.55
+    let lo = core1 - b * span + gap + span * 0.5
+    let hi = core0 - a * span - gap + span * 0.5
+    let want = (full0 + full1) * 0.5 - off
+    let at = if lo <= hi { want.clamp(lo, hi) } else { (core0 + core1) * 0.5 - off }
+    // Stay on the scene where possible, but never at the cost of the target.
+    let slack = PEEK * span
+    let low = span * 0.5 - slack
+    let high = edge - span * 0.5 + slack
+    let held = if low <= high { at.clamp(low, high) } else { edge * 0.5 }
+    let (tight0, tight1) = (core1 - b * span + span * 0.5, core0 - a * span + span * 0.5)
+    if tight0 <= tight1 { held.clamp(tight0, tight1) } else { (core0 + core1) * 0.5 - off }
+}
+
+/// The best view of `core`, and as much of `full` as fits, with `size` type legible. `ease` below 1
+/// stands back by that much, to take in more of what surrounds the target.
+pub fn Format.frame(f: Format, scene: Rect, full: Rect, core: Rect, size: f64, ease: f64, pin: Option<Pin>) -> Camera {
+    let wide = f.wide_scale(scene)
+    if core == scene && pin is .None {
+        return Camera { x: scene.w * 0.5, y: scene.h * 0.5, w: f.w.to_f64() / wide }
+    }
+    let k = f.reading_scale(size)
+    // Prefer showing the whole target, if it still reads; crop to the core only when it wouldn't.
+    let whole = f.fit(full)
+    let limit = if whole >= k * 0.9 { whole } else { f.fit(core) }
+    k = (k.min(limit) * ease).max(wide)
+    if pin is .Some(p) { if p.zoom is .Some(z) { k = z.max(0.2) * wide } }
+    let w = f.w.to_f64() / k
+    let h = f.h.to_f64() / k
+    let s = f.safe
+    Camera {
+        x: settle(core.x, core.right(), full.x, full.right(), w, s.x, s.right(), scene.w),
+        y: settle(core.y, core.bottom(), full.y, full.bottom(), h, s.y, s.bottom(), scene.h),
+        w,
+    }
+}
+
+/// The part of the scene in the picture.
+pub fn Format.view(f: Format, cam: Camera) -> Rect {
+    let h = cam.w * f.h.to_f64() / f.w.to_f64()
+    Rect { x: cam.x - cam.w * 0.5, y: cam.y - h * 0.5, w: cam.w, h }
+}
+
+/// The part of the scene in the safe area.
+pub fn Format.safe_view(f: Format, cam: Camera) -> Rect {
+    let v = f.view(cam)
+    Rect { x: v.x + f.safe.x * v.w, y: v.y + f.safe.y * v.h, w: f.safe.w * v.w, h: f.safe.h * v.h }
+}

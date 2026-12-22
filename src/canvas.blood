@@ -1,0 +1,341 @@
+/// A small anti-aliased canvas: rounded boxes, rings, soft shadows and glyph outlines on RGBX pixels.
+///
+/// Coverage is exact to the sub-pixel, so a box or a letter under a slow camera glides instead of
+/// snapping from pixel to pixel.
+namespace lens
+
+/// Pixels are `0x00BBGGRR`. Drawing outside the clip `x0..x1, y0..y1` does nothing.
+pub struct Canvas {
+    pub w: u64
+    pub h: u64
+    pub px: Vec<u32>
+    pub x0: u64
+    pub y0: u64
+    pub x1: u64
+    pub y1: u64
+    /// Scratch for one glyph's signed area. All zero between glyphs.
+    priv area: Vec<f32>
+}
+
+/// A colour as `0xRRGGBB` and how solid it is.
+@derive(Copy, Eq, Show)
+pub struct Ink { pub rgb: u32, pub a: f64 }
+
+pub fn ink(rgb: u32) -> Ink { Ink { rgb, a: 1.0 } }
+pub fn Ink.at(i: Ink, a: f64) -> Ink { Ink { rgb: i.rgb, a: i.a * a } }
+
+/// A box in device pixels.
+@derive(Copy)
+pub struct Box4 { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+/// A block of whole pixels.
+@derive(Copy)
+pub struct Patch { pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64 }
+
+/// Limits drawing to `p`.
+pub fn Canvas.clip(mut c: Canvas, p: Patch) {
+    c.x0 = p.x0
+    c.y0 = p.y0
+    c.x1 = p.x1
+    c.y1 = p.y1
+}
+
+/// The smallest patch with even edges around `b`, within `to`.
+pub fn Box4.patch(b: Box4, to: Patch) -> Patch {
+    let (x0, x1) = reach(b.x0, b.x1, to.x0, to.x1)
+    let (y0, y1) = reach(b.y0, b.y1, to.y0, to.y1)
+    Patch { x0: x0 & ~1, y0: y0 & ~1, x1: std.num.min(x1 + (x1 & 1), to.x1), y1: std.num.min(y1 + (y1 & 1), to.y1) }
+}
+
+pub fn Canvas.new(w: u64, h: u64) -> Canvas {
+    Canvas { w, h, px: Vec.filled(w * h, 0), x0: 0, y0: 0, x1: w, y1: h, area: [] }
+}
+
+@inline
+pub fn packed(rgb: u32) -> u32 { (rgb & 0xFF) << 16 | (rgb & 0xFF00) | rgb >> 16 }
+
+/// `src` over `dst` with `a` from 0 to 256.
+@inline @overflow(wrap)
+priv fn over(dst: u32, src: u32, a: u32) -> u32 {
+    let rb = ((src & 0xFF00FF) * a + (dst & 0xFF00FF) * (256 - a) + 0x800080) >> 8
+    let g = ((src & 0xFF00) * a + (dst & 0xFF00) * (256 - a) + 0x8000) >> 8
+    (rb & 0xFF00FF) | (g & 0xFF00)
+}
+
+/// Blends `n` pixels from `x` on row `y`, eight at a time.
+@overflow(wrap)
+priv fn Canvas.span(mut c: Canvas, y: u64, x: u64, n: u64, src: u32, a: u32) {
+    if n == 0 || a == 0 { return }
+    let at = y * c.w + x
+    let row = c.px.slice_mut(at, at + n)
+    let i: u64 = 0
+    let solid = std.simd.u32x8.splat(src)
+    if a >= 256 {
+        while i + 8 <= n {
+            std.simd.u32x8.store_slice(solid, mut row, i)
+            i += 8
+        }
+        while i < n {
+            row[i] = src
+            i += 1
+        }
+        return
+    }
+    let mrb = std.simd.u32x8.splat(0xFF00FF)
+    let mg = std.simd.u32x8.splat(0xFF00)
+    let back = std.simd.u32x8.splat(256 - a)
+    let srb = std.simd.u32x8.splat((src & 0xFF00FF) * a + 0x800080)
+    let sg = std.simd.u32x8.splat((src & 0xFF00) * a + 0x8000)
+    let eight = std.simd.u32x8.splat(8)
+    while i + 8 <= n {
+        let d = std.simd.u32x8.load_slice(row, i)
+        let rb = ((d & mrb) * back + srb) >> eight
+        let g = ((d & mg) * back + sg) >> eight
+        std.simd.u32x8.store_slice((rb & mrb) | (g & mg), mut row, i)
+        i += 8
+    }
+    while i < n {
+        row[i] = over(row[i], src, a)
+        i += 1
+    }
+}
+
+/// How much of the pixel `[i, i + 1)` lies in `[lo, hi)`.
+@inline
+priv fn overlap(i: f64, lo: f64, hi: f64) -> f64 { ((i + 1.0).min(hi) - i.max(lo)).max(0.0) }
+
+@inline
+priv fn steps(a: f64) -> u32 { (a * 256.0 + 0.5).to_u32() }
+
+/// The part of `lo..hi` inside a clip, in whole pixels.
+@inline
+priv fn reach(lo: f64, hi: f64, from: u64, to: u64) -> (u64, u64) {
+    let a = lo.floor().max(from.to_f64()).min(to.to_f64()).to_u64()
+    let b = hi.ceil().max(a.to_f64()).min(to.to_f64()).to_u64()
+    (a, b)
+}
+
+/// Fills a box with rounded corners.
+pub fn Canvas.fill(mut c: Canvas, b: Box4, radius: f64, color: Ink) {
+    if color.a <= 0.0 || b.x1 <= b.x0 || b.y1 <= b.y0 { return }
+    let src = packed(color.rgb)
+    let r = radius.min((b.x1 - b.x0) * 0.5).min((b.y1 - b.y0) * 0.5).max(0.0)
+    let (left, right) = reach(b.x0, b.x1, c.x0, c.x1)
+    let (top, bottom) = reach(b.y0, b.y1, c.y0, c.y1)
+    if left >= right { return }
+    // Every pixel strictly between the corners' columns has full horizontal coverage.
+    let (a0, a1) = reach((b.x0 + r).ceil(), (b.x1 - r).floor(), left, right)
+    for y in top..bottom {
+        let fy = y.to_f64()
+        let mid = fy + 0.5
+        let bend = r > 0.0 && (mid < b.y0 + r || mid > b.y1 - r)
+        let cy = overlap(fy, b.y0, b.y1)
+        if a1 > a0 { c.span(y, a0, a1 - a0, src, steps(cy * color.a)) }
+        for x in left..right {
+            if x == a0 && a1 > a0 { continue }
+            if x > a0 && x < a1 { continue }
+            let fx = x.to_f64()
+            let cover = overlap(fx, b.x0, b.x1) * cy
+            if bend {
+                let dx = (b.x0 + r - fx - 0.5).max(fx + 0.5 - b.x1 + r)
+                if dx > 0.0 {
+                    let dy = (b.y0 + r - mid).max(mid - b.y1 + r)
+                    cover = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+                }
+            }
+            if cover > 0.0 {
+                let at = y * c.w + x
+                c.px[at] = over(c.px[at], src, steps(cover * color.a))
+            }
+        }
+    }
+}
+
+/// Strokes the inside edge of a rounded box, `t` pixels wide.
+pub fn Canvas.ring(mut c: Canvas, b: Box4, radius: f64, t: f64, color: Ink) {
+    if color.a <= 0.0 || b.x1 <= b.x0 || b.y1 <= b.y0 { return }
+    let r = radius.min((b.x1 - b.x0) * 0.5).min((b.y1 - b.y0) * 0.5)
+    if r <= t {
+        c.fill(Box4 { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y0 + t }, 0.0, color)
+        c.fill(Box4 { x0: b.x0, y0: b.y1 - t, x1: b.x1, y1: b.y1 }, 0.0, color)
+        c.fill(Box4 { x0: b.x0, y0: b.y0 + t, x1: b.x0 + t, y1: b.y1 - t }, 0.0, color)
+        c.fill(Box4 { x0: b.x1 - t, y0: b.y0 + t, x1: b.x1, y1: b.y1 - t }, 0.0, color)
+        return
+    }
+    c.fill(Box4 { x0: b.x0 + r, y0: b.y0, x1: b.x1 - r, y1: b.y0 + t }, 0.0, color)
+    c.fill(Box4 { x0: b.x0 + r, y0: b.y1 - t, x1: b.x1 - r, y1: b.y1 }, 0.0, color)
+    c.fill(Box4 { x0: b.x0, y0: b.y0 + r, x1: b.x0 + t, y1: b.y1 - r }, 0.0, color)
+    c.fill(Box4 { x0: b.x1 - t, y0: b.y0 + r, x1: b.x1, y1: b.y1 - r }, 0.0, color)
+    c.arc(Box4 { x0: b.x0, y0: b.y0, x1: b.x0 + r, y1: b.y0 + r }, b.x0 + r, b.y0 + r, r, t, color)
+    c.arc(Box4 { x0: b.x1 - r, y0: b.y0, x1: b.x1, y1: b.y0 + r }, b.x1 - r, b.y0 + r, r, t, color)
+    c.arc(Box4 { x0: b.x0, y0: b.y1 - r, x1: b.x0 + r, y1: b.y1 }, b.x0 + r, b.y1 - r, r, t, color)
+    c.arc(Box4 { x0: b.x1 - r, y0: b.y1 - r, x1: b.x1, y1: b.y1 }, b.x1 - r, b.y1 - r, r, t, color)
+}
+
+/// The part of a circle's stroke inside `b`, which holds one quarter of it.
+priv fn Canvas.arc(mut c: Canvas, b: Box4, cx: f64, cy: f64, r: f64, t: f64, color: Ink) {
+    let src = packed(color.rgb)
+    let (left, right) = reach(b.x0, b.x1, c.x0, c.x1)
+    let (top, bottom) = reach(b.y0, b.y1, c.y0, c.y1)
+    for y in top..bottom {
+        for x in left..right {
+            let dx = x.to_f64() + 0.5 - cx
+            let dy = y.to_f64() + 0.5 - cy
+            let d = (dx * dx + dy * dy).sqrt()
+            let cover = (r + 0.5 - d).clamp(0.0, 1.0) - (r - t + 0.5 - d).clamp(0.0, 1.0)
+            let part = cover * overlap(x.to_f64(), b.x0, b.x1) * overlap(y.to_f64(), b.y0, b.y1)
+            if part > 0.0 {
+                let at = y * c.w + x
+                c.px[at] = over(c.px[at], src, steps(part * color.a))
+            }
+        }
+    }
+}
+
+/// The columns of row `y` that a box with corners of radius `r` hides completely.
+pub fn Box4.hides(b: Box4, r: f64, y: u64, from: u64, to: u64) -> (u64, u64) {
+    let mid = y.to_f64() + 0.5
+    if mid < b.y0 + 1.0 || mid > b.y1 - 1.0 { return (from, from) }
+    let inset = if mid < b.y0 + r || mid > b.y1 - r { r } else { 0.0 }
+    reach((b.x0 + inset).ceil(), (b.x1 - inset).floor(), from, to)
+}
+
+/// A soft shadow of box `b`, blurred by `sigma`, everywhere but under `solid`, a box with corners of
+/// radius `r` that will cover it.
+pub fn Canvas.shadow(mut c: Canvas, b: Box4, sigma: f64, solid: Box4, r: f64, color: Ink) {
+    let src = packed(color.rgb)
+    let far = sigma * 3.0
+    let (left, right) = reach(b.x0 - far, b.x1 + far, c.x0, c.x1)
+    let (top, bottom) = reach(b.y0 - far, b.y1 + far, c.y0, c.y1)
+    if left >= right { return }
+    let k = 1.0 / (sigma * 1.414_213_562)
+    let across = [((((x.to_f64() + 0.5 - b.x0) * k).erf() - ((x.to_f64() + 0.5 - b.x1) * k).erf()) * 128.0).to_f32() for x in left..right]
+    for y in top..bottom {
+        let fy = y.to_f64() + 0.5
+        let down = (((fy - b.y0) * k).erf() - ((fy - b.y1) * k).erf()) * 0.5 * color.a
+        if down <= 0.002 { continue }
+        let gain = down.to_f32()
+        let (s0, s1) = solid.hides(r, y, left, right)
+        let row = y * c.w
+        for x in left..right {
+            if x >= s0 && x < s1 { continue }
+            let a = (across[x - left] * gain + 0.5).to_u32()
+            if a > 0 { c.px[row + x] = over(c.px[row + x], src, a) }
+        }
+    }
+}
+
+/// Adds the edge `(x0, y0)` to `(x1, y1)` to a `w`-wide signed-area buffer. Prefix sums along a row
+/// then give each pixel's exact coverage.
+priv fn edge(mut area: [f32], w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if y0 == y1 { return }
+    let dir: f32 = if y0 < y1 { 1.0 } else { -1.0 }
+    let (ax, ay, bx, by) = if y0 < y1 { (x0, y0, x1, y1) } else { (x1, y1, x0, y0) }
+    let slope = (bx - ax) / (by - ay)
+    let x = if ay < 0.0 { ax - ay * slope } else { ax }
+    let first = ay.max(0.0).to_u64()
+    let last = by.ceil().max(0.0).to_u64()
+    let stop = if last < h { last } else { h }
+    for y in first..stop {
+        let row = y * w
+        let fy = y.to_f32()
+        let dy = (fy + 1.0).min(by) - fy.max(ay)
+        let next = x + slope * dy
+        let d = dy * dir
+        let (lo, hi) = if x < next { (x, next) } else { (next, x) }
+        let base = lo.floor()
+        let i = base.max(0.0).to_u64()
+        let end = hi.ceil()
+        if end <= base + 1.0 {
+            let mean = 0.5 * (lo + hi) - base
+            area[row + i] += d - d * mean
+            area[row + i + 1] += d * mean
+        } else {
+            let s = 1.0 / (hi - lo)
+            let f0 = lo - base
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1 = hi - end + 1.0
+            let am = 0.5 * s * f1 * f1
+            let e = end.to_u64()
+            area[row + i] += d * a0
+            if e == i + 2 {
+                area[row + i + 1] += d * (1.0 - a0 - am)
+            } else {
+                let a1 = s * (1.5 - f0)
+                area[row + i + 1] += d * (a1 - a0)
+                for k in i + 2..e - 1 { area[row + k] += d * s }
+                let a2 = a1 + (e - i - 3).to_f32() * s
+                area[row + e - 1] += d * (1.0 - a2 - am)
+            }
+            area[row + e] += d * am
+        }
+        x = next
+    }
+}
+
+/// Fills an outline of quadratic curves, scaled by `k` and moved to `(x, y)`.
+///
+/// `bounds` is the outline's box in its own units.
+pub fn Canvas.outline(mut c: Canvas, quads: [Quad], bounds: Box4, k: f64, x: f64, y: f64, color: Ink) {
+    let left = (x + bounds.x0 * k).floor()
+    let top = (y + bounds.y0 * k).floor()
+    let right = (x + bounds.x1 * k).ceil()
+    let bottom = (y + bounds.y1 * k).ceil()
+    if right <= c.x0.to_f64() || bottom <= c.y0.to_f64() || left >= c.x1.to_f64() || top >= c.y1.to_f64() { return }
+    let w = (right - left).to_u64() + 3
+    let h = (bottom - top).to_u64() + 1
+    if c.area.len() < w * h { c.area = Vec.filled(w * h * 2, 0.0) }
+    let ox = (x - left).to_f32()
+    let oy = (y - top).to_f32()
+    let s = k.to_f32()
+    for q in quads {
+        let (x0, y0) = (ox + q.x0 * s, oy + q.y0 * s)
+        let (x1, y1) = (ox + q.x1 * s, oy + q.y1 * s)
+        if q.line {
+            edge(mut c.area, w, h, x0, y0, x1, y1)
+            continue
+        }
+        let (cx, cy) = (ox + q.cx * s, oy + q.cy * s)
+        // A quadratic strays from its chord by a quarter of this; keep the error under 1/10 px.
+        let bow = (x0 - 2.0 * cx + x1).abs() + (y0 - 2.0 * cy + y1).abs()
+        let n = (bow * 1.25).sqrt().ceil().max(1.0)
+        let (px, py) = (x0, y0)
+        for i in 1..=n.to_u64() {
+            let t = i.to_f32() / n
+            let u = 1.0 - t
+            let nx = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+            let ny = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+            edge(mut c.area, w, h, px, py, nx, ny)
+            px = nx
+            py = ny
+        }
+    }
+    let src = packed(color.rgb)
+    let gain = (color.a * 256.0).to_f32()
+    for j in 0..h {
+        let py = top + j.to_f64()
+        let shown = py >= c.y0.to_f64() && py < c.y1.to_f64()
+        let row = if shown { py.to_u64() * c.w } else { 0 }
+        let sum: f32 = 0.0
+        for i in 0..w {
+            sum += c.area[j * w + i]
+            c.area[j * w + i] = 0.0
+            if !shown { continue }
+            let a = (sum.abs().min(1.0) * gain + 0.5).to_u32()
+            if a == 0 { continue }
+            let px = left + i.to_f64()
+            if px < c.x0.to_f64() || px >= c.x1.to_f64() { continue }
+            let at = row + px.to_u64()
+            c.px[at] = over(c.px[at], src, a)
+        }
+    }
+}
+
+/// Mixes `top` over what `p` shows now, by `mix` from 0 to 1.
+pub fn Canvas.blend(mut c: Canvas, top: [u32], p: Patch, mix: f64) {
+    let a = steps(mix)
+    for y in p.y0..p.y1 { for x in p.x0..p.x1 {
+        let at = y * c.w + x
+        c.px[at] = over(c.px[at], top[at], a)
+    } }
+}

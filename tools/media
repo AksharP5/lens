@@ -1,0 +1,16 @@
+#!/bin/sh
+# Remakes everything in assets/ and examples/ that Lens itself makes.
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+./lens example -o examples/take.json
+./lens recompose examples/take.json -o "$tmp/recompose.mp4"
+./lens compare examples/take.json --portrait -o "$tmp/compare.mp4"
+
+printf "file '%s'\nfile '%s'\n" "$tmp/recompose.mp4" "$tmp/compare.mp4" > "$tmp/list"
+ffmpeg -v error -y -f concat -safe 0 -i "$tmp/list" -c copy -movflags +faststart assets/demo.mp4
+for name in recompose compare; do
+  ffmpeg -v error -y -i "$tmp/$name.mp4" -vf "fps=30,scale=1200:-2:flags=lanczos" -c:v libwebp_anim -quality 72 -loop 0 "assets/$name.webp"
+done

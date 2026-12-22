@@ -1,0 +1,107 @@
+/// Measuring a track by what a viewer would notice.
+///
+/// The moments that matter come straight from the take, not from the planner's own idea of them,
+/// so any track can be scored on equal terms.
+namespace lens
+
+@derive(Copy)
+pub struct Score {
+    /// Share of the time around each moment that its target was wholly in the picture.
+    pub seen: f64
+    /// Share of that time it was also big enough, and still enough, to read.
+    pub read: f64
+    /// Share of the whole clip with the camera at rest.
+    pub still: f64
+    /// How far the picture travelled, in picture widths.
+    pub travel: f64
+    /// How often the camera doubled back.
+    pub turns: u64
+    /// The fastest the picture moved, in picture widths a second.
+    pub fastest: f64
+}
+
+/// A moment matters from this long before it to this long after.
+priv const BEFORE_MS: f64 = 400.0
+priv const AFTER_MS: f64 = 600.0
+/// Type sliding faster than this, in picture widths a second, can't be read.
+priv const READABLE_SPEED: f64 = 0.10
+/// Below this the camera counts as still.
+priv const STILL_SPEED: f64 = 0.004
+
+/// The reading box of `id` as it was drawn at `ms`, if it was.
+priv fn target_at(t: Take, f: Faces, id: u32, ms: f64) -> Option<(Rect, f64)> {
+    let els = t.at(t.index_at(ms.max(0.0).to_u64()))
+    for i in 0..els.len() {
+        if els[i].id == id {
+            let (core, size, _) = core_of(els, i, f)
+            return .Some((core, size))
+        }
+    }
+    .None
+}
+
+/// How fast the picture moves between two frames, in picture widths a second. Zooming counts by how
+/// far it carries the edge.
+pub fn speed(a: Camera, b: Camera, fps: u64) -> f64 {
+    let pan = (b.x - a.x).hypot(b.y - a.y) / ((a.w + b.w) * 0.5)
+    (pan + (b.w / a.w).ln().abs() * 0.5) * fps.to_f64()
+}
+
+/// When and what a viewer had to see: every cue, or in a take without cues every change of focus.
+priv fn moments(t: Take) -> Vec<(f64, u32)> {
+    if !t.cues.is_empty() { return [(c.t_ms.to_f64(), c.id) for c in t.cues] }
+    let out: Vec<(f64, u32)> = []
+    let last: Option<u32> = .None
+    for s in t.snapshots {
+        if s.focus is .Some(id) { if s.focus != last { out.push((s.t_ms.to_f64(), id)) } }
+        last = s.focus
+    }
+    out
+}
+
+pub fn score(t: Take, f: Faces, track: Track) -> Score {
+    let format = track.format
+    let n = track.frames.len()
+    let out = Score { seen: 0.0, read: 0.0, still: 0.0, travel: 0.0, turns: 0, fastest: 0.0 }
+    let speeds: Vec<f64> = Vec.with_capacity(n)
+    let heading: Option<Point> = .None
+    for i in 0..n {
+        // A dissolve swaps one still picture for another; nothing slides.
+        let cut = i > 0 && track.frames[i].under.is_some()
+        let v = if i == 0 || cut { 0.0 } else { speed(track.frames[i - 1].cam, track.frames[i].cam, format.fps) }
+        speeds.push(v)
+        out.travel += v / format.fps.to_f64()
+        out.fastest = out.fastest.max(v)
+        if v < STILL_SPEED {
+            out.still += 1.0
+            continue
+        }
+        let (a, b) = (track.frames[i - 1].cam, track.frames[i].cam)
+        let d = Point { x: b.x - a.x, y: b.y - a.y }
+        let long = d.x.hypot(d.y)
+        if long / b.w * format.fps.to_f64() < 0.02 { continue }
+        let to = Point { x: d.x / long, y: d.y / long }
+        if heading is .Some(h) { if h.x * to.x + h.y * to.y < -0.2 { out.turns += 1 } }
+        heading = .Some(to)
+    }
+    let (total, seen, read): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for (at, id) in moments(t) {
+        for i in 0..n {
+            let ms = frame_ms(i, format.fps)
+            if ms < at - BEFORE_MS || ms > at + AFTER_MS { continue }
+            // A click can take its target off the screen; there is nothing left to frame then.
+            let (core, size) = target_at(t, f, id, ms) ?? continue
+            total += 1.0
+            let cam = track.frames[i].cam
+            if !format.view(cam).holds(core, 1.0) { continue }
+            seen += 1.0
+            if size * format.scale(cam) >= format.legible * 0.72 && speeds[i] < READABLE_SPEED { read += 1.0 }
+        }
+    }
+    if total > 0.0 {
+        out.seen = seen / total
+        out.read = read / total
+    }
+    out.still /= n.to_f64()
+    out
+}

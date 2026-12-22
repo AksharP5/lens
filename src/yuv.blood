@@ -1,0 +1,60 @@
+/// Pixels as video: BT.709 limited-range YUV 4:2:0, the format every encoder takes.
+namespace lens
+
+/// The bytes of one frame.
+pub fn yuv_len(w: u64, h: u64) -> u64 { w * h * 3 / 2 }
+
+/// One row of luma, sixteen pixels at a time.
+@overflow(wrap)
+priv fn luma_row(px: [u32], mut out: [u8]) {
+    let n = px.len()
+    let mask = std.simd.u32x8.splat(255)
+    let (kr, kg, kb) = (std.simd.u32x8.splat(47), std.simd.u32x8.splat(157), std.simd.u32x8.splat(16))
+    let (s8, s16) = (std.simd.u32x8.splat(8), std.simd.u32x8.splat(16))
+    let bias = std.simd.u32x8.splat(4224)
+    let lanes: [u32; 8] = [0; 8]
+    let i: u64 = 0
+    while i + 8 <= n {
+        let v = std.simd.u32x8.load_slice(px, i)
+        let y = ((v & mask) * kr + ((v >> s8) & mask) * kg + ((v >> s16) & mask) * kb + bias) >> s8
+        std.simd.u32x8.store_slice(y, mut lanes, 0)
+        for k in 0..8 { out[i + k] = lanes[k].to_u8() }
+        i += 8
+    }
+    while i < n {
+        let v = px[i]
+        out[i] = (((v & 255) * 47 + ((v >> 8) & 255) * 157 + ((v >> 16) & 255) * 16 + 4224) >> 8).to_u8()
+        i += 1
+    }
+}
+
+/// Converts the pixels in `p`, whose edges are all even, into their place in `out`, a whole frame.
+@overflow(wrap)
+pub fn Canvas.to_yuv(c: Canvas, p: Patch, mut out: [u8]) {
+    let (w, h) = (c.w, c.h)
+    let (x0, y0, x1, y1) = (p.x0, p.y0, p.x1, p.y1)
+    if x1 <= x0 { return }
+    let px = c.px.view_of()
+    for y in y0..y1 { luma_row(px[y * w + x0..y * w + x1], mut out[y * w + x0..y * w + x1]) }
+    let half = w / 2
+    let us = w * h
+    let vs = us + half * (h / 2)
+    let y = y0
+    while y < y1 {
+        let a = px[y * w + x0..y * w + x1]
+        let b = px[(y + 1) * w + x0..(y + 1) * w + x1]
+        let at = y / 2 * half + x0 / 2
+        let i: u64 = 0
+        while i + 1 < a.len() {
+            // Two channels are summed in one word; four 8-bit values fit in ten bits each.
+            let rb = (a[i] & 0xFF00FF) + (a[i + 1] & 0xFF00FF) + (b[i] & 0xFF00FF) + (b[i + 1] & 0xFF00FF)
+            let g = ((a[i] >> 8) & 255) + ((a[i + 1] >> 8) & 255) + ((b[i] >> 8) & 255) + ((b[i + 1] >> 8) & 255)
+            let r = rb & 0xFFFF
+            let bl = rb >> 16
+            out[us + at + i / 2] = ((131_584 + bl * 112 - r * 26 - g * 86) >> 10).to_u8()
+            out[vs + at + i / 2] = ((131_584 + r * 112 - g * 102 - bl * 10) >> 10).to_u8()
+            i += 2
+        }
+        y += 2
+    }
+}

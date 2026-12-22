@@ -1,0 +1,373 @@
+/// The stage: a take's geometry drawn as a clean interface, through a camera.
+///
+/// Everything is redrawn from outlines at the size it will be seen, so a 3x push-in is as sharp as
+/// the wide shot.
+namespace lens
+
+/// Where the camera points: the scene point at the middle of the frame, and how many CSS pixels of
+/// scene fit across it.
+@derive(Copy, Eq, Show)
+pub struct Camera { pub x: f64, pub y: f64, pub w: f64 }
+
+/// The part of a canvas a camera's picture goes to, in device pixels.
+@derive(Copy)
+pub struct Pane { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+pub fn Pane.patch(p: Pane) -> Patch { Patch { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h } }
+
+@derive(Copy, Eq, Show)
+pub enum Theme { Dark, Light }
+
+priv struct Palette {
+    sky: u32
+    ground: u32
+    page: u32
+    side: u32
+    raised: u32
+    hover: u32
+    line: u32
+    text: u32
+    muted: u32
+    accent: u32
+    success: u32
+    warning: u32
+    danger: u32
+    /// How solid a badge's tint is, and how dark shadows fall.
+    tint: f64
+    shade: f64
+}
+
+priv const DARK: Palette = Palette {
+    sky: 0x27455C, ground: 0x0E141C, page: 0x141519, side: 0x0F1013, raised: 0x212329, hover: 0x1B1D22, line: 0x2C2E35,
+    text: 0xF1F2F4, muted: 0x9196A1, accent: 0x3E8BFF, success: 0x3CC47C, warning: 0xF0A63A, danger: 0xF2665F,
+    tint: 0.18, shade: 0.55,
+}
+
+priv const LIGHT: Palette = Palette {
+    sky: 0xBFD9E6, ground: 0x7FA3B8, page: 0xFFFFFF, side: 0xF6F7F8, raised: 0xFFFFFF, hover: 0xF2F5F9, line: 0xE1E4E8,
+    text: 0x16181D, muted: 0x6B717C, accent: 0x1F6FEB, success: 0x1E9E5A, warning: 0xC77A0A, danger: 0xD6453D,
+    tint: 0.12, shade: 0.28,
+}
+
+/// Everything about how a take is drawn that stays the same from frame to frame.
+pub struct Look { pub faces: Faces, priv palette: Palette, priv arrow: Vec<Quad>, priv arrow_edge: Vec<Quad> }
+
+/// A closed polygon as outline pieces.
+priv fn polygon(points: [(f32, f32)]) -> Vec<Quad> {
+    let out: Vec<Quad> = []
+    for i in 0..points.len() {
+        let (x0, y0) = points[i]
+        let (x1, y1) = points[if i + 1 == points.len() { 0 } else { i + 1 }]
+        out.push(Quad { x0, y0, cx: x0, cy: y0, x1, y1, line: true })
+    }
+    out
+}
+
+pub fn Look.new(theme: Theme) -> Look {
+    let arrow: [(f32, f32); 7] = [(0.0, 0.0), (0.0, 16.0), (3.7, 12.6), (6.2, 18.4), (8.8, 17.3), (6.3, 11.6), (11.3, 11.6)]
+    let edge: [(f32, f32); 7] = [(-1.3, -3.1), (-1.3, 18.9), (3.2, 14.8), (5.6, 20.1), (10.5, 18.0), (8.3, 12.9), (14.4, 12.9)]
+    Look {
+        faces: Faces.load(),
+        palette: match theme { .Dark => DARK, .Light => LIGHT },
+        arrow: polygon(arrow),
+        arrow_edge: polygon(edge),
+    }
+}
+
+/// Maps scene points to a pane's device pixels.
+@derive(Copy)
+pub struct Eye { x: f64, y: f64, k: f64 }
+
+pub fn eye(cam: Camera, p: Pane) -> Eye {
+    let k = p.w.to_f64() / cam.w
+    Eye { x: p.x.to_f64() + p.w.to_f64() * 0.5 - cam.x * k, y: p.y.to_f64() + p.h.to_f64() * 0.5 - cam.y * k, k }
+}
+
+pub fn Eye.map(e: Eye, r: Rect) -> Box4 {
+    Box4 { x0: e.x + r.x * e.k, y0: e.y + r.y * e.k, x1: e.x + r.right() * e.k, y1: e.y + r.bottom() * e.k }
+}
+
+priv fn tone_ink(p: Palette, t: Tone) -> u32 {
+    match t {
+        .Plain => p.text, .Muted => p.muted, .Accent => p.accent, .Success => p.success, .Warning => p.warning, .Danger => p.danger,
+    }
+}
+
+/// The type size of an element: what the recorder said, or a guess from its height.
+pub fn Element.type_size(e: Element) -> f64 {
+    if e.size > 0.0 { e.size } else { (e.rect.h * 0.42).clamp(10.0, 16.0) }
+}
+
+/// Where an element's text starts, from its left edge.
+priv fn text_inset(e: Element) -> f64 {
+    match e.role { .Label | .Title => 0.0, .Input => 40.0, .Badge => 22.0, _ => 14.0 }
+}
+
+/// The box someone has to see to read `e`: its text and padding, not the empty space beside it.
+pub fn Element.reading_box(e: Element, f: Faces) -> Rect {
+    if e.text.is_empty() || e.role is .Avatar { return e.rect }
+    let w = f.measure(.Regular, e.type_size(), e.text) * 1.04 + text_inset(e) * 2.0
+    Rect { x: e.rect.x, y: e.rect.y, w: w.min(e.rect.w), h: e.rect.h }
+}
+
+/// `text` cut to fit `w`, with an ellipsis if anything went.
+pub fn fitted(f: Faces, weight: Weight, size: f64, text: str, w: f64) -> str {
+    if f.measure(weight, size, text) <= w + 1.0 { return text.clone() }
+    let out = ""
+    let used = f.measure(weight, size, "…")
+    for code in text.chars() {
+        let next = ""
+        std.text.push_char(mut next, code)
+        used += f.measure(weight, size, next)
+        if used > w { break }
+        out.push(next)
+    }
+    out.push("…")
+    out
+}
+
+priv fn Canvas.element(mut c: Canvas, look: Look, eye: Eye, e: Element, focused: bool, ms: f64) {
+    let p = look.palette
+    let k = eye.k
+    let b = eye.map(e.rect)
+    if b.x1 < c.x0.to_f64() - 40.0 || b.x0 > c.x1.to_f64() + 40.0 || b.y1 < c.y0.to_f64() - 40.0 || b.y0 > c.y1.to_f64() + 40.0 { return }
+    let hair = (k * 0.9).max(1.0)
+    let size = e.type_size()
+    let tone = tone_ink(p, e.tone)
+    let words = tone
+    let weight: Weight = .Regular
+    let centred = false
+    match e.role {
+        .Panel => {
+            c.fill(b, if e.rect.x <= 0.0 { 0.0 } else { 10.0 * k }, ink(if e.tone is .Muted { p.side } else { p.page }))
+            if e.rect.x <= 0.0 {
+                c.fill(Box4 { x0: b.x1 - hair, ..b }, 0.0, ink(p.line))
+            } else {
+                c.ring(b, 10.0 * k, hair, ink(p.line))
+            }
+        }
+        .Menu => {
+            c.shadow(Box4 { x0: b.x0, y0: b.y0 + 10.0 * k, x1: b.x1, y1: b.y1 + 10.0 * k }, 14.0 * k, b, 10.0 * k, ink(0).at(p.shade))
+            c.fill(b, 10.0 * k, ink(p.raised))
+            c.ring(b, 10.0 * k, hair, ink(p.line))
+        }
+        .Row => {
+            if e.tone is .Accent { c.fill(b, 8.0 * k, ink(p.hover)) }
+            c.fill(Box4 { x0: b.x0 + 8.0 * k, y0: b.y1 - hair, x1: b.x1 - 8.0 * k, y1: b.y1 }, 0.0, ink(p.line))
+        }
+        .Button | .Box => {
+            let strong = e.tone is .Accent
+            let quiet = e.tone is .Muted || (e.text.is_empty() && e.role is .Button)
+            c.fill(b, 8.0 * k, if strong { ink(p.accent) } else if quiet { ink(p.text).at(0.08) } else { ink(p.raised) })
+            if !strong && !quiet { c.ring(b, 8.0 * k, hair, ink(p.line)) }
+            words = if strong { 0xFFFFFF } else { p.text }
+            if strong { weight = .Semibold }
+            centred = strong
+            if e.tone is .Success {
+                c.fill(b, 8.0 * k, ink(p.success).at(p.tint))
+                words = p.success
+                weight = .Semibold
+            }
+        }
+        .Input => {
+            c.fill(b, 9.0 * k, ink(p.side))
+            c.ring(b, 9.0 * k, hair, ink(p.line))
+            if e.tone is .Accent {
+                c.ring(Box4 { x0: b.x0 - 3.0 * k, y0: b.y0 - 3.0 * k, x1: b.x1 + 3.0 * k, y1: b.y1 + 3.0 * k }, 12.0 * k, 3.0 * k, ink(p.accent).at(0.28))
+                c.ring(b, 9.0 * k, 1.6 * k, ink(p.accent))
+            }
+            let (gx, gy) = (b.x0 + 21.0 * k, (b.y0 + b.y1) * 0.5 - 1.0 * k)
+            c.ring(Box4 { x0: gx - 6.0 * k, y0: gy - 6.0 * k, x1: gx + 6.0 * k, y1: gy + 6.0 * k }, 6.0 * k, 1.7 * k, ink(p.muted))
+            let handle: [(f32, f32); 4] = [(4.6, 3.4), (8.6, 7.4), (7.4, 8.6), (3.4, 4.6)]
+            c.outline(polygon(handle), Box4 { x0: 3.4, y0: 3.4, x1: 8.6, y1: 8.6 }, k, gx, gy, ink(p.muted))
+            words = if e.tone is .Accent || !e.text.starts_with("Search") { p.text } else { p.muted }
+        }
+        .Badge => {
+            c.fill(b, b.y1 - b.y0, ink(tone).at(p.tint))
+            let (dx, dy) = (b.x0 + 13.0 * k, (b.y0 + b.y1) * 0.5)
+            c.fill(Box4 { x0: dx - 3.0 * k, y0: dy - 3.0 * k, x1: dx + 3.0 * k, y1: dy + 3.0 * k }, 3.0 * k, ink(tone))
+        }
+        .Avatar => {
+            c.fill(b, b.x1 - b.x0, ink(tone).at(0.25))
+            words = p.text
+            weight = .Semibold
+            centred = true
+        }
+        .Status => {
+            let r = (b.x1 - b.x0) * 0.5
+            if e.tone is .Success {
+                c.fill(b, r, ink(p.success))
+                c.text(look.faces, .Semibold, 13.0, k, b.x0 + 3.2 * k, b.y1 - 4.4 * k, "✓", ink(p.page))
+            } else {
+                c.ring(b, r, 1.9 * k, ink(if e.tone is .Plain { p.muted } else { tone }))
+                if e.tone is .Warning {
+                    c.fill(Box4 { x0: b.x0 + 5.0 * k, y0: b.y0 + 5.0 * k, x1: b.x1 - 5.0 * k, y1: b.y1 - 5.0 * k }, r, ink(tone))
+                }
+            }
+        }
+        .Label => {}
+        .Title => { weight = .Semibold }
+    }
+    if e.text.is_empty() && !(e.role is .Input) { return }
+    let pad = text_inset(e)
+    let text = if e.role is .Avatar { e.text.clone() } else {
+        fitted(look.faces, weight, size, e.text, e.rect.w - pad - (if e.role is .Label | .Title { 0.0 } else { 8.0 }))
+    }
+    let wide = look.faces.measure(weight, size, text) * k
+    let x = if centred { (b.x0 + b.x1 - wide) * 0.5 } else { b.x0 + pad * k }
+    // Inter's capitals are 0.727 em tall; centre those.
+    let y = (b.y0 + b.y1) * 0.5 + size * 0.3635 * k
+    c.text(look.faces, weight, size, k, x, y, text, ink(words))
+    let caret = e.role is .Input && focused && (ms / CARET_MS).to_u64() % 2 == 0
+    if caret { c.fill(Box4 { x0: x + wide + 1.5 * k, y0: b.y0 + 12.0 * k, x1: x + wide + 3.0 * k, y1: b.y1 - 12.0 * k }, 0.0, ink(p.accent)) }
+}
+
+/// The pointer's drawn position: the recorded path with its tremor averaged out.
+pub fn Take.pointer(t: Take, ms: f64) -> Option<Point> {
+    let (x, y, sum): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..9 {
+        let u = (i.to_f64() - 4.0) / 4.0
+        let weight = 1.0 - u * u * 0.9
+        let at = t.cursor_at((ms + u * 70.0).max(0.0))?
+        x += at.x * weight
+        y += at.y * weight
+        sum += weight
+    }
+    .Some(Point { x: x / sum, y: y / sum })
+}
+
+/// A quick, slightly springy press.
+priv const PRESS: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.25 }
+priv const RIPPLE_MS: f64 = 520.0
+pub const CARET_MS: f64 = 530.0
+
+/// The pixels the pointer and its ripple can touch at `ms`.
+pub fn Take.pointer_patch(t: Take, pane: Pane, cam: Camera, ms: f64) -> Option<Patch> {
+    let at = t.pointer(ms)?
+    let e = eye(cam, pane)
+    let near = t.cues.any({ c => c.action is .Click && ms >= c.t_ms.to_f64() && ms < c.t_ms.to_f64() + RIPPLE_MS })
+    let r = (if near { 32.0 } else { 6.0 }) * e.k
+    let (x, y) = (e.x + at.x * e.k, e.y + at.y * e.k)
+    let b = Box4 { x0: x - r, y0: y - r, x1: x + r.max(20.0 * e.k), y1: y + r.max(29.0 * e.k) }
+    let p = b.patch(pane.patch())
+    if p.x1 <= p.x0 || p.y1 <= p.y0 { .None } else { .Some(p) }
+}
+
+pub fn Canvas.pointer(mut c: Canvas, look: Look, eye: Eye, t: Take, ms: f64) {
+    let at = t.pointer(ms) ?? return
+    let k = eye.k
+    let x = eye.x + at.x * k
+    let y = eye.y + at.y * k
+    let grow = 1.0
+    for cue in t.cues {
+        if !(cue.action is .Click) { continue }
+        let since = ms - cue.t_ms.to_f64()
+        if since >= 0.0 && since < RIPPLE_MS {
+            let u = since / RIPPLE_MS
+            let r = (6.0 + 24.0 * motion.ease_at(motion.Ease.snap(), u.to_f32()).to_f64()) * k
+            c.fill(Box4 { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, r, ink(look.palette.accent).at(0.30 * (1.0 - u) * (1.0 - u)))
+        }
+        if since > -90.0 && since < 600.0 {
+            let down = if since < 0.0 { (since + 90.0) / 90.0 } else {
+                1.0 - motion.sample(PRESS, 0.0, 0.0, 1.0, (since / 1000.0).to_f32()).x.to_f64()
+            }
+            grow = 1.0 - 0.18 * down
+        }
+    }
+    let s = 1.25 * k * grow
+    c.outline(look.arrow_edge, Box4 { x0: -1.3, y0: -3.1, x1: 14.4, y1: 20.1 }, s, x, y + 1.6 * k, ink(0).at(0.22))
+    c.outline(look.arrow_edge, Box4 { x0: -1.3, y0: -3.1, x1: 14.4, y1: 20.1 }, s, x, y, ink(0xFFFFFF))
+    c.outline(look.arrow, Box4 { x0: 0.0, y0: 0.0, x1: 11.3, y1: 18.4 }, s, x, y, ink(0x101114))
+}
+
+priv fn channels(rgb: u32) -> [f32; 3] { [((rgb >> 16) & 255).to_f32(), ((rgb >> 8) & 255).to_f32(), (rgb & 255).to_f32()] }
+
+/// Paints the backdrop everywhere the window won't cover. The gradient is dithered, so it doesn't band.
+@overflow(wrap)
+priv fn Canvas.backdrop(mut c: Canvas, look: Look, pane: Pane, window: Box4, radius: f64) {
+    let p = look.palette
+    let span = 1.0 / (pane.w + pane.h).to_f32()
+    let sky = channels(p.sky)
+    let ground = channels(p.ground)
+    for y in c.y0..c.y1 {
+        let row = y * c.w
+        let (h0, h1) = window.hides(radius, y, c.x0, c.x1)
+        for x in c.x0..c.x1 {
+            if x >= h0 && x < h1 { continue }
+            let u = (x - pane.x + y - pane.y).to_f32() * span
+            let n = (x * 0x9E37_79B9) ^ (y * 0x85EB_CA6B)
+            n = (n ^ (n >> 15)) * 0x2C1B_3C6D
+            let grain = ((n >> 12) & 255).to_f32() / 256.0
+            let v = u * u * (3.0 - 2.0 * u)
+            let r = (sky[0] + (ground[0] - sky[0]) * v + grain).to_u32()
+            let g = (sky[1] + (ground[1] - sky[1]) * v + grain).to_u32()
+            let b = (sky[2] + (ground[2] - sky[2]) * v + grain).to_u32()
+            c.px[row + x] = b << 16 | g << 8 | r
+        }
+    }
+}
+
+priv const WINDOW_RADIUS: f64 = 14.0
+
+/// Draws the scene as it stands at `ms`, seen by `cam`, into `pane`: from its geometry, or
+/// from `plate` when there is a recording. The pointer goes on top.
+pub fn Canvas.scene(mut c: Canvas, look: Look, t: Take, plate: Plate, pane: Pane, cam: Camera, ms: f64) {
+    c.clip(pane.patch())
+    let e = eye(cam, pane)
+    let window = e.map(t.scene())
+    let r = WINDOW_RADIUS * e.k
+    c.backdrop(look, pane, window, r)
+    let drop = 22.0 * e.k
+    c.shadow(Box4 { y0: window.y0 + drop, y1: window.y1 + drop, ..window }, 34.0 * e.k, window, r, ink(0).at(look.palette.shade))
+    let corners = c.keep_corners(window, r)
+    c.fill(window, 0.0, ink(look.palette.page))
+    if plate.w > 0 { c.plate(plate, window) } else {
+        let i = t.index_at(ms.max(0.0).to_u64())
+        let focus = t.snapshots[i].focus
+        for el in t.at(i) { c.element(look, e, el, focus == .Some(el.id), ms) }
+    }
+    c.put_corners(corners, window, r)
+    c.ring(window, r, (e.k * 0.8).max(1.0), ink(look.palette.text).at(0.14))
+}
+
+/// The four corner squares of `b`, saved so square content can be given round corners afterwards.
+pub fn corner_squares(b: Box4, r: f64) -> [Box4; 4] {
+    [
+        Box4 { x0: b.x0, y0: b.y0, x1: b.x0 + r, y1: b.y0 + r }
+        Box4 { x0: b.x1 - r, y0: b.y0, x1: b.x1, y1: b.y0 + r }
+        Box4 { x0: b.x0, y0: b.y1 - r, x1: b.x0 + r, y1: b.y1 }
+        Box4 { x0: b.x1 - r, y0: b.y1 - r, x1: b.x1, y1: b.y1 }
+    ]
+}
+
+/// How much of a pixel falls outside a box with corners of radius `r`.
+pub fn outside_corner(b: Box4, r: f64, x: u64, y: u64) -> f64 {
+    let dx = (b.x0 + r - x.to_f64() - 0.5).max(x.to_f64() + 0.5 - b.x1 + r).max(0.0)
+    let dy = (b.y0 + r - y.to_f64() - 0.5).max(y.to_f64() + 0.5 - b.y1 + r).max(0.0)
+    ((dx * dx + dy * dy).sqrt() - r + 0.5).clamp(0.0, 1.0)
+}
+
+priv fn Canvas.keep_corners(c: Canvas, b: Box4, r: f64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for q in corner_squares(b, r) {
+        let (left, right) = reach(q.x0, q.x1, c.x0, c.x1)
+        let (top, bottom) = reach(q.y0, q.y1, c.y0, c.y1)
+        for y in top..bottom { for x in left..right { out.push(c.px[y * c.w + x]) } }
+    }
+    out
+}
+
+priv fn Canvas.put_corners(mut c: Canvas, kept: Vec<u32>, b: Box4, r: f64) {
+    let n: u64 = 0
+    for q in corner_squares(b, r) {
+        let (left, right) = reach(q.x0, q.x1, c.x0, c.x1)
+        let (top, bottom) = reach(q.y0, q.y1, c.y0, c.y1)
+        for y in top..bottom {
+            for x in left..right {
+                let at = y * c.w + x
+                c.px[at] = over(c.px[at], kept[n], steps(outside_corner(b, r, x, y)))
+                n += 1
+            }
+        }
+    }
+}

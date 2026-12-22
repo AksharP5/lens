@@ -1,0 +1,37 @@
+namespace lens
+
+/// The example played `times` over, back to back.
+priv fn repeated(times: u64) -> Take {
+    let one = example_take()
+    let out = example_take()
+    for k in 1..times {
+        let late = k * one.duration_ms
+        for s in one.snapshots {
+            let first = out.elements.len()
+            for e in one.elements.view_of()[s.first..s.first + s.count] { out.elements.push(e.clone()) }
+            out.snapshots.push(Snapshot { t_ms: s.t_ms + late, first, ..s })
+        }
+        for c in one.cues { out.cues.push(Cue { t_ms: c.t_ms + late, label: c.label.clone(), ..c }) }
+        for s in one.cursor { out.cursor.push(Sample { t_ms: s.t_ms + late, at: s.at }) }
+    }
+    out.duration_ms = one.duration_ms * times
+    out
+}
+
+priv fn planned(mut b: std.perf.Bencher, t: Take) -> u64 {
+    let f = Faces.load()
+    let format = Format.of(1080, 1920, 60, true)
+    let shots: u64 = 0
+    while b.step() { shots += plan(t, f, format, .Fly, []).shots.len() }
+    shots
+}
+
+pub fn bench_plan_15_seconds(mut b: std.perf.Bencher) -> u64 { planned(mut b, example_take()) }
+pub fn bench_plan_10_minutes(mut b: std.perf.Bencher) -> u64 { planned(mut b, repeated(40)) }
+
+pub fn bench_read_10_minutes(mut b: std.perf.Bencher) -> u64 {
+    let text = write_take(repeated(40))
+    let frames: u64 = 0
+    while b.step() { frames += (read_take(text.view_of()) catch { Fault { .. } => example_take() }).snapshots.len() }
+    frames
+}

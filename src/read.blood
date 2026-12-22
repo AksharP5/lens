@@ -1,0 +1,182 @@
+/// Reading a take from JSON in one pass.
+namespace lens
+
+/// Boxes beyond this are a recorder's mistake, and would lose sub-pixel precision anyway.
+priv const FAR: f64 = 1_000_000.0
+
+priv struct Names { ids: Map<str, u32>, list: Vec<str> }
+
+priv fn Names.id(mut n: Names, name: str) -> u32 {
+    if n.ids.get_view_str(name) is .Some(id) { return id.to_owned() }
+    let id = n.list.len().to_u32()
+    n.ids.insert(name.clone(), id)
+    n.list.push(name.clone())
+    id
+}
+
+priv fn role_of(name: str) -> Role {
+    match name {
+        "panel" => .Panel, "button" => .Button, "input" => .Input, "row" => .Row, "badge" => .Badge,
+        "label" => .Label, "title" => .Title, "menu" => .Menu, "avatar" => .Avatar, "status" => .Status,
+        _ => .Box,
+    }
+}
+
+priv fn tone_of(name: str) -> Tone {
+    match name {
+        "muted" => .Muted, "accent" => .Accent, "success" => .Success, "warning" => .Warning, "danger" => .Danger,
+        _ => .Plain,
+    }
+}
+
+priv fn read_len(mut p: std.json.Pull) -> f64 fails { std.json.Bad, Fault } {
+    let v = p.read_f64()?
+    if v.abs() > FAR { fail Fault { msg: "a coordinate of $v is out of range" } }
+    v
+}
+
+priv fn read_element(mut p: std.json.Pull, mut n: Names) -> Element fails { std.json.Bad, Fault } {
+    let e = Element { id: 0, rect: Rect { x: 0.0, y: 0.0, w: -1.0, h: -1.0 }, text: "", role: .Box, tone: .Plain, size: 0.0 }
+    let named = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "x" { e.rect.x = read_len(mut p)? }
+        else if key == "y" { e.rect.y = read_len(mut p)? }
+        else if key == "w" { e.rect.w = read_len(mut p)? }
+        else if key == "h" { e.rect.h = read_len(mut p)? }
+        else if key == "id" {
+            e.id = n.id(p.read_str()?)
+            named = true
+        }
+        else if key == "text" && p.peek_kind()? is .Str { e.text = p.read_str()? }
+        else if key == "role" && p.peek_kind()? is .Str { e.role = role_of(p.read_str()?) }
+        else if key == "tone" && p.peek_kind()? is .Str { e.tone = tone_of(p.read_str()?) }
+        else if key == "size" && p.peek_kind()? is .Number { e.size = read_len(mut p)?.max(0.0) }
+        else { p.skip_value()? }
+    }
+    if !named { fail Fault { msg: "an element has no id" } }
+    if e.rect.w < 0.0 || e.rect.h < 0.0 {
+        fail Fault { msg: "element \"${n.list[e.id.to_u64()]}\" needs a width and height of 0 or more" }
+    }
+    e
+}
+
+/// `seen[id]` is the last snapshot that used the id, plus one, so a repeat inside one is caught.
+priv fn read_snapshot(mut p: std.json.Pull, mut n: Names, mut t: Take, mut seen: Vec<u64>) fails { std.json.Bad, Fault } {
+    let s = Snapshot { t_ms: 0, first: t.elements.len(), count: 0, focus: .None }
+    let stamp = t.snapshots.len() + 1
+    let timed = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "tMs" {
+            s.t_ms = p.read_u64()?
+            timed = true
+        } else if key == "focus" {
+            if p.peek_kind()? is .Str { s.focus = .Some(n.id(p.read_str()?)) } else { p.skip_value()? }
+        } else if key == "elements" {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) {
+                let e = read_element(mut p, mut n)?
+                let i = e.id.to_u64()
+                while seen.len() <= i { seen.push(0) }
+                if seen[i] == stamp { fail Fault { msg: "frame ${s.t_ms} lists \"${n.list[i]}\" twice" } }
+                seen[i] = stamp
+                t.elements.push(move e)
+            }
+        } else { p.skip_value()? }
+    }
+    if !timed { fail Fault { msg: "a frame has no tMs" } }
+    if t.snapshots.len() > 0 && t.snapshots[t.snapshots.len() - 1].t_ms >= s.t_ms {
+        fail Fault { msg: "frames must be in time order; ${s.t_ms} comes too late in the list" }
+    }
+    s.count = t.elements.len() - s.first
+    t.snapshots.push(s)
+}
+
+priv fn read_cue(mut p: std.json.Pull, mut n: Names) -> Cue fails { std.json.Bad, Fault } {
+    let c = Cue { t_ms: 0, id: 0, action: .Look, hold_ms: 0, label: "" }
+    let named = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "tMs" { c.t_ms = p.read_u64()? }
+        else if key == "id" {
+            c.id = n.id(p.read_str()?)
+            named = true
+        }
+        else if key == "holdMs" { c.hold_ms = p.read_u64()? }
+        else if key == "label" { c.label = p.read_str()? }
+        else if key == "action" {
+            c.action = match p.read_str()? { "click" => .Click, "type" => .Type, _ => .Look }
+        }
+        else { p.skip_value()? }
+    }
+    if !named { fail Fault { msg: "the cue at ${c.t_ms} has no id" } }
+    c
+}
+
+priv fn read_sample(mut p: std.json.Pull) -> Sample fails { std.json.Bad, Fault } {
+    let s = Sample { t_ms: 0, at: Point { x: 0.0, y: 0.0 } }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "tMs" { s.t_ms = p.read_u64()? }
+        else if key == "x" { s.at.x = read_len(mut p)? }
+        else if key == "y" { s.at.y = read_len(mut p)? }
+        else { p.skip_value()? }
+    }
+    s
+}
+
+priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, Fault } {
+    let p = std.json.Pull.new(text)
+    let seen: Vec<u64> = []
+    let version: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "version" { version = p.read_u64()? }
+        else if key == "width" { t.width = read_len(mut p)? }
+        else if key == "height" { t.height = read_len(mut p)? }
+        else if key == "durationMs" { t.duration_ms = p.read_u64()? }
+        else if key == "frames" {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { read_snapshot(mut p, mut n, mut t, mut seen)? }
+        } else if key == "cues" && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { t.cues.push(read_cue(mut p, mut n)?) }
+        } else if key == "cursor" && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { t.cursor.push(read_sample(mut p)?) }
+        } else { p.skip_value()? }
+    }
+    if version != 1 { fail Fault { msg: "this lens reads version 1 takes, not version $version" } }
+}
+
+/// Reads a take. A failure names the frame or the element at fault.
+pub fn read_take(text: [u8]) -> Take fails { Fault } {
+    let t = Take {
+        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [],
+    }
+    let n = Names { ids: Map.new(), list: [] }
+    try { read_body(text, mut t, mut n)? } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let bad = std.json.Bad { at, field: move field, expected: move expected, found: move found }
+            fail Fault { msg: bad.format_in(text).replace("Token.", "") }
+        }
+        Fault { msg } => fail Fault { msg }
+    }
+    t.names = std.mem.take(mut n.list)
+    if t.width <= 0.0 || t.height <= 0.0 { fail Fault { msg: "the take needs a positive width and height" } }
+    if t.snapshots.is_empty() { fail Fault { msg: "the take has no frames" } }
+    if t.snapshots[0].t_ms != 0 { fail Fault { msg: "the first frame must be at tMs 0" } }
+    let last = t.snapshots[t.snapshots.len() - 1].t_ms
+    if t.duration_ms == 0 || t.duration_ms < last {
+        fail Fault { msg: "durationMs is ${t.duration_ms}, before the last frame at $last" }
+    }
+    t.cues.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
+    t.cursor.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
+    t
+}

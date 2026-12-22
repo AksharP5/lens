@@ -1,0 +1,108 @@
+/// Edits: framings chosen by hand, which the planner works around.
+namespace lens
+
+/// Which outputs an edit applies to.
+@derive(Copy, Eq, Show)
+pub enum Shape { Any, Landscape, Portrait }
+
+pub struct Edit {
+    pub at_ms: f64
+    pub until_ms: f64
+    pub targets: Vec<str>
+    pub rect: Option<Rect>
+    pub zoom: Option<f64>
+    pub shape: Shape
+}
+
+priv fn number_of(v: toml.Value) -> Option<f64> {
+    match v { .Int(n) => .Some(n.to_f64()), .Float(x) => .Some(x), _ => .None }
+}
+
+/// Reads an edit file. `docs/edits.md` describes it.
+pub fn read_edits(text: str, t: Take) -> Vec<Edit> fails { Fault } {
+    let doc = toml.parse(text) catch { toml.Error { line, col, msg, .. } => fail Fault { msg: "line $line, column $col: $msg" } }
+    let out: Vec<Edit> = []
+    let shots = doc.get_array("shot") ?? fail Fault { msg: "an edit file is a list of [[shot]] tables" }
+    for s in shots {
+        let nth = out.len() + 1
+        let at = number_of(s.get("at") ?? fail Fault { msg: "shot $nth needs `at`, in milliseconds" }) ?? fail Fault { msg: "shot $nth: `at` must be a number" }
+        let until = number_of(s.get("until") ?? fail Fault { msg: "shot $nth needs `until`, in milliseconds" }) ?? fail Fault { msg: "shot $nth: `until` must be a number" }
+        if at < 0.0 || until <= at || until > t.duration_ms.to_f64() { fail Fault { msg: "shot $nth must run forwards, inside the take's ${t.duration_ms} ms" } }
+        if out.len() > 0 && out[out.len() - 1].until_ms > at { fail Fault { msg: "shot $nth starts before the one above it ends" } }
+        let e = Edit { at_ms: at, until_ms: until, targets: [], rect: .None, zoom: .None, shape: .Any }
+        if s.get_str("target") is .Some(id) { e.targets.push(id) }
+        if s.get_array("target") is .Some(ids) {
+            for v in ids { if v is .Str(id) { e.targets.push(id.clone()) } }
+        }
+        for id in e.targets { if t.id_of(id) is .None { fail Fault { msg: "shot $nth: nothing in the take is called \"$id\"" } } }
+        if s.get_array("rect") is .Some(r) {
+            let n: Vec<f64> = []
+            for v in r { if number_of(v) is .Some(x) { n.push(x) } }
+            if n.len() != 4 || n[2] <= 0.0 || n[3] <= 0.0 { fail Fault { msg: "shot $nth: `rect` is [x, y, width, height]" } }
+            e.rect = .Some(Rect { x: n[0], y: n[1], w: n[2], h: n[3] })
+        }
+        if s.get("zoom") is .Some(z) { e.zoom = number_of(z) }
+        if s.get_str("format") is .Some(name) {
+            e.shape = match name {
+                "landscape" => .Landscape, "portrait" => .Portrait,
+                _ => fail Fault { msg: "shot $nth: `format` is \"landscape\" or \"portrait\"" },
+            }
+        }
+        if e.targets.is_empty() && e.rect is .None && e.zoom is .None { fail Fault { msg: "shot $nth needs a `target`, a `rect` or a `zoom`" } }
+        out.push(move e)
+    }
+    out
+}
+
+/// Less time than this either side of an edit isn't worth a shot of its own, so the edit takes it.
+priv const BRIEF_MS: f64 = 1500.0
+
+/// Beats with the time each edit covers replaced by the edit.
+priv fn with_edits(t: Take, f: Faces, move beats: Vec<Beat>, edits: [Edit], format: Format) -> Vec<Beat> {
+    for e in edits {
+        if e.shape is .Portrait && !format.portrait() || e.shape is .Landscape && format.portrait() { continue }
+        let (before, after): (Vec<Beat>, Vec<Beat>) = ([], [])
+        let shot = edit_beat(t, f, e)
+        for b in beats {
+            if b.start_ms < e.at_ms {
+                if b.end_ms > e.at_ms && e.at_ms - b.start_ms < BRIEF_MS { shot.start_ms = b.start_ms } else {
+                    before.push(Beat { end_ms: b.end_ms.min(e.at_ms), busy_ms: b.busy_ms.min(e.at_ms), ..b })
+                }
+            }
+            if b.end_ms > e.until_ms {
+                let cut = b.start_ms < e.until_ms
+                if cut && b.busy_ms <= e.until_ms && b.end_ms - e.until_ms < BRIEF_MS { shot.end_ms = b.end_ms } else {
+                    let start = b.start_ms.max(e.until_ms)
+                    after.push(Beat { start_ms: start, seen_ms: b.seen_ms.max(start), due_ms: b.due_ms.max(start), busy_ms: b.busy_ms.max(start), ..b })
+                }
+            }
+        }
+        shot.due_ms = shot.start_ms
+        before.push(shot)
+        for b in after { before.push(b) }
+        beats = before
+    }
+    beats
+}
+
+priv fn edit_beat(t: Take, f: Faces, e: Edit) -> Beat {
+    let b = wide_beat(t, e.at_ms, e.until_ms)
+    b.seen_ms = 0.0
+    b.busy_ms = e.until_ms
+    let have: Option<(Rect, Rect)> = .None
+    if e.rect is .Some(r) { have = .Some((r, r)) }
+    for name in e.targets {
+        let id = t.id_of(name) ?? continue
+        let all = sights(t, f, id, e.at_ms, e.until_ms)
+        if all.is_empty() { continue }
+        let (full, core) = (median_box(all, { x => x.full }), median_box(all, { x => x.core }))
+        b.size = median(all, { x => x.size })
+        have = .Some(if have is .Some(h) { (h.0.union(full), h.1.union(core)) } else { (full, core) })
+    }
+    if have is .Some(h) {
+        b.full = h.0
+        b.core = h.1
+    }
+    b.pin = .Some(Pin { zoom: e.zoom })
+    b
+}

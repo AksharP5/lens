@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Bake the Latin outlines of two TrueType fonts into src/inter.blood.
+
+usage: tools/bake-font Inter-Regular.ttf Inter-SemiBold.ttf
+
+Lens draws text at any zoom, so it needs outlines, not a bitmap. This keeps the characters a software
+demo is likely to show and drops the rest, which turns 800 KB of font into about 150 KB of source.
+Each glyph is one line: code point, advance, then `M x y`, `L x y` and `Q cx cy x y` in font units
+with y pointing down.
+"""
+import struct
+import sys
+from pathlib import Path
+
+WANTED = [*range(0x20, 0x7F), *range(0xA0, 0x100)] + [ord(c) for c in "–—‘’“”•…←↑→↓✓×⌘€"]
+
+
+class Font:
+    def __init__(self, path):
+        self.data = Path(path).read_bytes()
+        count = struct.unpack(">H", self.data[4:6])[0]
+        self.tables = {}
+        for i in range(count):
+            tag, _, at, size = struct.unpack(">4sIII", self.data[12 + i * 16 : 28 + i * 16])
+            self.tables[tag.decode()] = (at, size)
+        head, hhea = self.tables["head"][0], self.tables["hhea"][0]
+        self.units = self.u16(head + 18)
+        self.long_loca = self.u16(head + 50)
+        self.metrics = self.u16(hhea + 34)
+        self.cmap = self.read_cmap()
+
+    def u16(self, at):
+        return struct.unpack(">H", self.data[at : at + 2])[0]
+
+    def i16(self, at):
+        return struct.unpack(">h", self.data[at : at + 2])[0]
+
+    def u32(self, at):
+        return struct.unpack(">I", self.data[at : at + 4])[0]
+
+    def read_cmap(self):
+        base = self.tables["cmap"][0]
+        for i in range(self.u16(base + 2)):
+            at = base + self.u32(base + 4 + i * 8 + 4)
+            if self.u16(at) == 12:
+                pairs = {}
+                for g in range(self.u32(at + 12)):
+                    first, last, glyph = struct.unpack(">III", self.data[at + 16 + g * 12 : at + 28 + g * 12])
+                    pairs.update((c, glyph + c - first) for c in range(first, last + 1))
+                return pairs
+        sys.exit("the font has no format 12 character map")
+
+    def advance(self, glyph):
+        return self.u16(self.tables["hmtx"][0] + 4 * min(glyph, self.metrics - 1))
+
+    def contours(self, glyph):
+        loca = self.tables["loca"][0]
+        if self.long_loca:
+            start, end = self.u32(loca + glyph * 4), self.u32(loca + glyph * 4 + 4)
+        else:
+            start, end = self.u16(loca + glyph * 2) * 2, self.u16(loca + glyph * 2 + 2) * 2
+        if start == end:
+            return []
+        at = self.tables["glyf"][0] + start
+        count = self.i16(at)
+        return self.simple(at + 10, count) if count >= 0 else self.composite(at + 10)
+
+    def simple(self, at, count):
+        ends = [self.u16(at + i * 2) for i in range(count)]
+        at += count * 2
+        at += 2 + self.u16(at)
+        flags = []
+        while len(flags) <= ends[-1]:
+            flag = self.data[at]
+            at += 1
+            repeat = 1
+            if flag & 8:
+                repeat += self.data[at]
+                at += 1
+            flags += [flag] * repeat
+        axes = []
+        for short, same in ((2, 16), (4, 32)):
+            value, values = 0, []
+            for flag in flags:
+                if flag & short:
+                    value += self.data[at] if flag & same else -self.data[at]
+                    at += 1
+                elif not flag & same:
+                    value += self.i16(at)
+                    at += 2
+                values.append(value)
+            axes.append(values)
+        points = [(x, y, flag & 1) for x, y, flag in zip(*axes, flags)]
+        starts = [0] + [e + 1 for e in ends[:-1]]
+        return [points[s : e + 1] for s, e in zip(starts, ends)]
+
+    def composite(self, at):
+        out = []
+        while True:
+            flags, glyph = self.u16(at), self.u16(at + 2)
+            at += 4
+            if flags & 1:
+                dx, dy = self.i16(at), self.i16(at + 2)
+                at += 4
+            else:
+                dx, dy = struct.unpack(">bb", self.data[at : at + 2])
+                at += 2
+            a, b, c, d = 1.0, 0.0, 0.0, 1.0
+            if flags & 8:
+                a = d = self.i16(at) / 16384
+                at += 2
+            elif flags & 64:
+                a, d = self.i16(at) / 16384, self.i16(at + 2) / 16384
+                at += 4
+            elif flags & 128:
+                a, b, c, d = (self.i16(at + k) / 16384 for k in (0, 2, 4, 6))
+                at += 8
+            for contour in self.contours(glyph):
+                out.append([(round(a * x + c * y) + dx, round(b * x + d * y) + dy, on) for x, y, on in contour])
+            if not flags & 32:
+                return out
+
+
+def path(contours):
+    out = []
+    for points in contours:
+        full = []
+        for i, (x, y, on) in enumerate(points):
+            px, py, pon = points[i - 1]
+            if not on and not pon:
+                full.append(((x + px) / 2, (y + py) / 2, 1))
+            full.append((x, y, on))
+        first = next(i for i, p in enumerate(full) if p[2])
+        full = full[first:] + full[: first + 1]
+        num = lambda v: str(round(v))
+        out.append(f"M{num(full[0][0])} {num(-full[0][1])}")
+        i = 1
+        while i < len(full):
+            x, y, on = full[i]
+            if on:
+                out.append(f"L{num(x)} {num(-y)}")
+                i += 1
+            else:
+                ex, ey, _ = full[i + 1]
+                out.append(f"Q{num(x)} {num(-y)} {num(ex)} {num(-ey)}")
+                i += 2
+    return "".join(out)
+
+
+def bake(font):
+    lines = []
+    for code in sorted(set(WANTED)):
+        glyph = font.cmap.get(code)
+        if glyph is not None:
+            lines.append(f"{code} {font.advance(glyph)} {path(font.contours(glyph))}")
+    return "\n".join(lines)
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    regular, bold = Font(sys.argv[1]), Font(sys.argv[2])
+    if regular.units != bold.units:
+        sys.exit("both fonts must share one em size")
+    out = Path(__file__).resolve().parent.parent / "src" / "inter.blood"
+    out.write_text(
+        "/// Generated by tools/bake-font. Outlines of Inter, under the SIL Open Font License 1.1\n"
+        "/// (assets/fonts/Inter-LICENSE.txt).\n"
+        "namespace lens\n\n"
+        f"pub const INTER_UNITS: f64 = {regular.units}.0\n\n"
+        f'pub const INTER_REGULAR: str = "{bake(regular)}"\n\n'
+        f'pub const INTER_SEMIBOLD: str = "{bake(bold)}"\n'
+    )
+
+
+main()

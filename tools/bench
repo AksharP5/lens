@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Times ./lens as a user runs it: the whole process, median of five runs."""
+import os, platform, statistics, subprocess, sys, tempfile, time
+
+lens = os.path.join(os.path.dirname(__file__), "..", "lens")
+runs = 5
+
+
+def cpu():
+    try:
+        with open("/proc/cpuinfo") as f:
+            return next(line.split(":")[1].strip() for line in f if line.startswith("model name"))
+    except (OSError, StopIteration):
+        return platform.processor() or platform.machine()
+
+
+def timed(name, args, seconds=15, fps=60):
+    took = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        subprocess.run([lens, *args], check=True, stdout=subprocess.DEVNULL)
+        took.append(time.perf_counter() - start)
+    mid = statistics.median(took)
+    print(f"{name:44}{mid:7.2f} s{seconds * fps / mid:9.0f} frames/s{seconds / mid:8.1f}x real time")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    take, page, film, out = (os.path.join(tmp, n) for n in ("take.json", "page.toml", "film.mp4", "out.mp4"))
+    subprocess.run([lens, "example", "-o", take], check=True)
+    with open(page, "w") as f:
+        f.write("[[shot]]\nat = 0\nuntil = 15000\nrect = [0, 0, 1440, 900]\n")
+    subprocess.run([lens, "render", take, "-o", film, "--edits", page, "--no-captions", "--size", "2880x1800"], check=True)
+
+    ffmpeg = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.split(" ")[2]
+    print(f"{cpu()}, {os.cpu_count()} threads, ffmpeg {ffmpeg}\nA 15 second take at 60 frames a second, median of {runs} runs\n")
+    timed("render, landscape 1080p, raw", ["render", take, "-o", "-"])
+    timed("render, portrait 1080p, raw", ["render", take, "-o", "-", "--portrait"])
+    timed("render, landscape 4K, raw", ["render", take, "-o", "-", "--size", "3840x2160"])
+    timed("render, landscape 1080p, mp4", ["render", take, "-o", out])
+    timed("film a 2880x1800 recording, 1080p, mp4", ["render", take, "--video", film, "-o", out])
+    timed("compare sheet, 1080p, mp4", ["compare", take, "-o", out])

@@ -1,0 +1,100 @@
+/// Writing a take as JSON, in the format `read_take` reads.
+namespace lens
+
+priv fn role_name(r: Role) -> str {
+    match r {
+        .Panel => "panel", .Button => "button", .Input => "input", .Row => "row", .Badge => "badge",
+        .Label => "label", .Title => "title", .Menu => "menu", .Avatar => "avatar", .Status => "status", .Box => "",
+    }
+}
+
+priv fn tone_name(t: Tone) -> str {
+    match t {
+        .Muted => "muted", .Accent => "accent", .Success => "success", .Warning => "warning", .Danger => "danger", .Plain => "",
+    }
+}
+
+/// A number to three decimals, with no trailing zeros.
+pub fn push_num(mut out: std.bytes.Bytes, v: f64) {
+    let milli = (v.abs() * 1000.0).round().to_u64()
+    if v < 0.0 && milli > 0 { out.push_byte('-') }
+    out.push_u64(milli / 1000)
+    let rest = milli % 1000
+    if rest == 0 { return }
+    out.push_byte('.')
+    out.push_byte('0' + (rest / 100).to_u8())
+    if rest % 100 == 0 { return }
+    out.push_byte('0' + (rest / 10 % 10).to_u8())
+    if rest % 10 == 0 { return }
+    out.push_byte('0' + (rest % 10).to_u8())
+}
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, name: str, v: f64) {
+    out.push_str(",\"$name\":")
+    push_num(mut out, v)
+}
+
+pub fn write_take(t: Take) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(t.elements.len() * 96 + 1024)
+    out.push_str("{\"version\":1,\"width\":")
+    push_num(mut out, t.width)
+    push_field(mut out, "height", t.height)
+    out.push_str(",\"durationMs\":${t.duration_ms},\"frames\":[")
+    for i in 0..t.snapshots.len() {
+        let s = t.snapshots[i]
+        out.push_str(if i == 0 { "\n" } else { ",\n" })
+        out.push_str("{\"tMs\":${s.t_ms},\"elements\":[")
+        for k in 0..s.count {
+            let e = t.elements.get_view(s.first + k) ?? continue
+            out.push_str(if k == 0 { "{\"id\":" } else { ",{\"id\":" })
+            push_json_str(mut out, t.names[e.id.to_u64()])
+            push_field(mut out, "x", e.rect.x)
+            push_field(mut out, "y", e.rect.y)
+            push_field(mut out, "w", e.rect.w)
+            push_field(mut out, "h", e.rect.h)
+            if !e.text.is_empty() {
+                out.push_str(",\"text\":")
+                push_json_str(mut out, e.text)
+            }
+            if !(e.role is .Box) { out.push_str(",\"role\":\"${role_name(e.role)}\"") }
+            if !(e.tone is .Plain) { out.push_str(",\"tone\":\"${tone_name(e.tone)}\"") }
+            if e.size > 0.0 { push_field(mut out, "size", e.size) }
+            out.push_byte('}')
+        }
+        out.push_byte(']')
+        if s.focus is .Some(id) {
+            out.push_str(",\"focus\":")
+            push_json_str(mut out, t.names[id.to_u64()])
+        }
+        out.push_byte('}')
+    }
+    out.push_str("\n],\"cues\":[")
+    for i in 0..t.cues.len() {
+        let c = t.cues.get_view(i) ?? continue
+        out.push_str(if i == 0 { "\n" } else { ",\n" })
+        out.push_str("{\"tMs\":${c.t_ms},\"id\":")
+        push_json_str(mut out, t.names[c.id.to_u64()])
+        out.push_str(match c.action { .Click => ",\"action\":\"click\"", .Type => ",\"action\":\"type\"", .Look => "" })
+        if c.hold_ms > 0 { out.push_str(",\"holdMs\":${c.hold_ms}") }
+        if !c.label.is_empty() {
+            out.push_str(",\"label\":")
+            push_json_str(mut out, c.label)
+        }
+        out.push_byte('}')
+    }
+    out.push_str("\n],\"cursor\":[")
+    for i in 0..t.cursor.len() {
+        let s = t.cursor[i]
+        out.push_str(if i == 0 { "\n" } else if i % 8 == 0 { ",\n" } else { "," })
+        out.push_str("{\"tMs\":${s.t_ms},\"x\":")
+        push_num(mut out, s.at.x)
+        push_field(mut out, "y", s.at.y)
+        out.push_byte('}')
+    }
+    out.push_str("\n]}\n")
+    out
+}

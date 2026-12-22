@@ -1,0 +1,183 @@
+namespace lens
+
+const AGREED: str = "{\"version\":1,\"width\":1440,\"height\":900,\"durationMs\":12000,\"frames\":[{\"tMs\":0,\"elements\":[{\"id\":\"search\",\"x\":40,\"y\":60,\"w\":300,\"h\":44,\"text\":\"Search\"}],\"focus\":\"search\"}]}"
+
+fn take_of(text: str) -> Take fails { Fault } { read_take(std.bytes.of_str(text).view_of())? }
+
+fn wide() -> Format { Format.of(1920, 1080, 60, true) }
+fn tall() -> Format { Format.of(1080, 1920, 60, true) }
+
+/// The smallest rectangle around what the viewer must see of `name` at `ms`.
+fn target(t: Take, f: Faces, name: str, ms: f64) -> Rect {
+    let (core, _) = target_at(t, f, t.id_of(name) ?? 0, ms) ?? (t.scene(), 0.0)
+    core
+}
+
+test "a take with nothing but boxes and focus is framed" {
+    let t = take_of(AGREED)?
+    let f = Faces.load()
+    for format in [wide(), tall()] {
+        let p = plan(t, f, format, .Fly, [])
+        assert format.safe_view(p.at(5000.0).cam).holds(target(t, f, "search", 5000.0), 1.0)
+        assert p.at(5000.0).cam.w < t.width
+    }
+}
+
+test "fields Lens doesn't know are skipped at every level" {
+    let t = take_of("{\"app\":{\"name\":\"x\",\"v\":[1,{}]},\"version\":1,\"width\":100,\"height\":80,\"durationMs\":9,\"frames\":[{\"scroll\":[0,4],\"tMs\":0,\"elements\":[{\"id\":\"a\",\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"aria\":{\"k\":null}}]}],\"audio\":false}")?
+    assert t.elements.len() == 1
+    assert t.elements[0].rect == Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }
+}
+
+test "a take that can't be used says what is wrong" {
+    let frame = "{\"tMs\":0,\"elements\":[]}"
+    let head = "{\"version\":1,\"width\":100,\"height\":80,\"durationMs\":50,\"frames\":"
+    let cases: [(str, str); 6] = [
+        ("{\"version\":2}", "version 2"),
+        ("$head[]}", "frame"),
+        ("$head[{\"tMs\":5,\"elements\":[]}]}", "0"),
+        ("$head[$frame,{\"tMs\":30,\"elements\":[]},{\"tMs\":20,\"elements\":[]}]}", "20"),
+        ("$head[{\"tMs\":0,\"elements\":[{\"id\":\"a\",\"x\":0,\"y\":0,\"w\":1,\"h\":1},{\"id\":\"a\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}]}]}", "a"),
+        ("$head[$frame", "expected"),
+    ]
+    for (text, hint) in cases {
+        let said = try {
+            let _ = take_of(text)?
+            "nothing"
+        } catch { Fault { msg } => msg }
+        assert said != "nothing" && said.contains(hint)
+    }
+}
+
+test "a take survives being written and read" {
+    let first = write_take(example_take())
+    assert write_take(read_take(first.view_of())?).view_of() == first.view_of()
+}
+
+test "every cue in the example is in the picture, at rest, in every shape" {
+    let t = example_take()
+    let f = Faces.load()
+    for format in [wide(), tall(), Format.of(1080, 1080, 30, true)] {
+        for how in [Motion.Fly, Motion.Reduced] {
+            let p = plan(t, f, format, how, [])
+            for c in t.cues {
+                let ms = c.t_ms.to_f64()
+                let (now, next) = (p.at(ms), p.at(ms + 60.0))
+                assert now.cam == next.cam && now.under.is_none()
+                assert format.view(now.cam).holds(target(t, f, t.names[c.id.to_u64()], ms), 1.0)
+            }
+        }
+    }
+}
+
+test "the open menu is framed along with the field it covers" {
+    let t = example_take()
+    let f = Faces.load()
+    let menu = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    for e in t.at(t.index_at(8800)) { if e.role is .Menu { menu = e.rect } }
+    assert menu.w > 0.0
+    for format in [wide(), tall()] { assert format.safe_view(plan(t, f, format, .Fly, []).at(8800.0).cam).holds(menu, 1.0) }
+}
+
+test "reduced motion never slides the picture" {
+    let t = example_take()
+    let f = Faces.load()
+    let s = score(t, f, plan(t, f, wide(), .Reduced, []).track(t))
+    assert s.travel == 0.0 && s.still == 1.0
+}
+
+test "Lens is easier to read than the best cursor follower, and turns back less" {
+    let t = example_take()
+    let f = Faces.load()
+    for format in [wide(), tall()] {
+        let (a, b) = (score(t, f, follow(t, f, format)), score(t, f, plan(t, f, format, .Fly, []).track(t)))
+        assert b.seen == 1.0 && b.read > a.read && b.turns * 2 < a.turns
+    }
+}
+
+test "layout jitter and flickering focus don't move the camera" {
+    let frames = ""
+    for i in 0..60 {
+        let wobble = i % 3
+        let focus = if i % 7 == 3 { "row" } else { "field" }
+        if i > 0 { frames.push(",") }
+        frames.push("{\"tMs\":${i * 100},\"focus\":\"$focus\",\"elements\":[{\"id\":\"field\",\"x\":${200 + wobble},\"y\":${300 + wobble},\"w\":240,\"h\":40,\"text\":\"Name\"},{\"id\":\"row\",\"x\":900,\"y\":700,\"w\":300,\"h\":40,\"text\":\"Row\"}]}")
+    }
+    let t = take_of("{\"version\":1,\"width\":1440,\"height\":900,\"durationMs\":6000,\"frames\":[$frames]}")?
+    let p = plan(t, Faces.load(), wide(), .Fly, [])
+    let from = p.at(600.0).cam
+    for ms in 6..38 { assert p.at(ms.to_f64() * 100.0).cam == from }
+}
+
+test "a hand-made shot holds its frame, in the formats it is for" {
+    let t = example_take()
+    let f = Faces.load()
+    let edits = read_edits("[[shot]]\nat = 3000\nuntil = 4500\nrect = [900, 500, 300, 200]\nformat = \"portrait\"\n", t)?
+    let want = Rect { x: 900.0, y: 500.0, w: 300.0, h: 200.0 }
+    for ms in [3000.0f64, 4000.0, 4499.0] {
+        assert tall().safe_view(plan(t, f, tall(), .Fly, edits).at(ms).cam).holds(want, 1.0)
+        assert plan(t, f, wide(), .Fly, edits).at(ms).cam == plan(t, f, wide(), .Fly, []).at(ms).cam
+    }
+}
+
+test "no shot around a hand-made one is too short to see" {
+    let t = example_take()
+    let edits = read_edits("[[shot]]\nat = 5600\nuntil = 6900\ntarget = [\"detail-title\", \"status\"]\n\n[[shot]]\nat = 8200\nuntil = 9900\ntarget = \"status\"\nzoom = 5\n", t)?
+    for format in [wide(), tall()] {
+        for s in plan(t, Faces.load(), format, .Fly, edits).shots { assert s.leave_ms - s.arrive_ms > 400.0 }
+    }
+}
+
+fn reel(move t: Take, w: u64, h: u64, filmed: bool) -> Reel {
+    let look = Look.new(.Dark)
+    let format = Format.of(w, h, 30, true)
+    let track = plan(t, look.faces, format, .Fly, []).track(t)
+    Reel { look: move look, take: move t, feeds: [Feed { pane: Pane { x: 0, y: 0, w, h }, track: move track, captions: !filmed }], w, h, fps: 30, sheet: .None, filmed }
+}
+
+test "a frame built on the last one is the same as one drawn from scratch" {
+    let r = reel(example_take(), 480, 270, false)
+    let running = Worker.new(r)
+    for i in 60..r.count() {
+        r.frame(mut running, Plate.none(), i)
+        if i % 23 != 0 { continue }
+        let fresh = Worker.new(r)
+        r.frame(mut fresh, Plate.none(), i)
+        assert running.out == fresh.out
+    }
+}
+
+test "captions stay out of the safe area" {
+    let look = Look.new(.Dark)
+    let t = example_take()
+    for format in [Format.of(960, 540, 30, true), Format.of(540, 960, 30, true)] {
+        let c = Canvas.new(format.w, format.h)
+        c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, t.cues[0].t_ms.to_f64())
+        let first: Option<u64> = .None
+        for i in 0..c.px.len() { if c.px[i] != 0 && first is .None { first = .Some(i / format.w) } }
+        let top = first ?? 0
+        assert top.to_f64() >= format.safe.bottom() * format.h.to_f64()
+    }
+}
+
+test "filming a recording shows what drawing the scene shows" {
+    let t = example_take()
+    let (w, h) = (t.width.to_u64(), t.height.to_u64())
+    let look = Look.new(.Dark)
+    // A recording of the page itself: the scene seen square on, at one pixel each.
+    let page = Canvas.new(w, h)
+    let all = Pane { x: 0, y: 0, w, h }
+    page.scene(look, t, Plate.none(), all, Camera { x: t.width * 0.5, y: t.height * 0.5, w: t.width }, 8600.0)
+    let video: Vec<u8> = Vec.filled(yuv_len(w, h), 0)
+    page.to_yuv(all.patch(), mut video)
+    let plate = Plate { w, h, px: std.bytes.Bytes.from_vec(move video) }
+    let cam = Camera { x: 1150.0, y: 330.0, w: 620.0 }
+    let pane = Pane { x: 0, y: 0, w: 640, h: 360 }
+    let (drawn, filmed) = (Canvas.new(640, 360), Canvas.new(640, 360))
+    drawn.scene(look, t, Plate.none(), pane, cam, 8600.0)
+    filmed.scene(look, t, plate, pane, cam, 8600.0)
+    let off: u64 = 0
+    for i in 0..drawn.px.len() { off += (((drawn.px[i] >> 8) & 255).to_i64() - ((filmed.px[i] >> 8) & 255).to_i64()).abs().to_u64() }
+    let mean = off.to_f64() / drawn.px.len().to_f64()
+    assert mean < 1.5
+}

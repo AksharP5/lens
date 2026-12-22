@@ -1,0 +1,119 @@
+/// Type: Inter's outlines, measured and drawn at any size.
+namespace lens
+
+/// One piece of an outline: a line, or a quadratic curve through control point `(cx, cy)`.
+@derive(Copy)
+pub struct Quad { pub x0: f32, pub y0: f32, pub cx: f32, pub cy: f32, pub x1: f32, pub y1: f32, pub line: bool }
+
+@derive(Copy)
+priv struct Glyph { advance: f64, first: u64, count: u64, bounds: Box4 }
+
+/// Outlines in em units, y down from the baseline.
+pub struct Face { priv quads: Vec<Quad>, priv glyphs: Vec<Glyph>, priv index: Map<u32, u64> }
+
+@derive(Copy, Eq)
+pub enum Weight { Regular, Semibold }
+
+pub struct Faces { priv regular: Face, priv semibold: Face }
+
+/// A run of digits, with an optional minus, from `at`.
+priv fn number(s: [u8], mut at: u64) -> f64 {
+    let sign: f64 = 1.0
+    if s[at] == '-' {
+        sign = -1.0
+        at += 1
+    }
+    let v: u64 = 0
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+        v = v * 10 + (s[at] - '0').to_u64()
+        at += 1
+    }
+    sign * v.to_f64()
+}
+
+/// Two numbers with a space between.
+priv fn pair(s: [u8], mut at: u64) -> (f32, f32) {
+    let x = number(s, mut at) / INTER_UNITS
+    at += 1
+    let y = number(s, mut at) / INTER_UNITS
+    (x.to_f32(), y.to_f32())
+}
+
+/// Reads the lines `tools/bake-font` writes.
+priv fn read_face(text: str) -> Face {
+    let f = Face { quads: [], glyphs: [], index: Map.new() }
+    let s: [u8] = text
+    let at: u64 = 0
+    while at < s.len() {
+        let code = number(s, mut at).to_u32()
+        at += 1
+        let advance = number(s, mut at) / INTER_UNITS
+        at += 1
+        let first = f.quads.len()
+        let b = Box4 { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 }
+        let (x, y): (f32, f32) = (0.0, 0.0)
+        while at < s.len() && s[at] != '\n' {
+            let op = s[at]
+            at += 1
+            let (px, py) = (x, y)
+            let (cx, cy) = pair(s, mut at)
+            x = cx
+            y = cy
+            if op == 'Q' {
+                at += 1
+                let (ex, ey) = pair(s, mut at)
+                x = ex
+                y = ey
+            }
+            if op != 'M' { f.quads.push(Quad { x0: px, y0: py, cx, cy, x1: x, y1: y, line: op == 'L' }) }
+            b.x0 = b.x0.min(x.min(cx).to_f64())
+            b.y0 = b.y0.min(y.min(cy).to_f64())
+            b.x1 = b.x1.max(x.max(cx).to_f64())
+            b.y1 = b.y1.max(y.max(cy).to_f64())
+        }
+        at += 1
+        f.index.insert(code, f.glyphs.len())
+        f.glyphs.push(Glyph { advance, first, count: f.quads.len() - first, bounds: b })
+    }
+    f
+}
+
+pub fn Faces.load() -> Faces { Faces { regular: read_face(INTER_REGULAR), semibold: read_face(INTER_SEMIBOLD) } }
+
+priv fn Faces.pick(f: Faces, w: Weight) -> view Face { match w { .Regular => f.regular, .Semibold => f.semibold } }
+
+/// The glyph for `code`, or a question mark for a character Lens has no outline for.
+priv fn Face.glyph(f: Face, code: u32) -> Glyph {
+    if f.index.get_cloned(code) is .Some(i) { return f.glyphs[i] }
+    if f.index.get_cloned('?') is .Some(i) { return f.glyphs[i] }
+    f.glyphs[0]
+}
+
+/// Inter is drawn for text; set larger, it wants to sit tighter.
+priv fn tracking(size: f64) -> f64 { -0.011 - 0.011 * ((size - 14.0) / 20.0).clamp(0.0, 1.0) }
+
+/// How wide `text` is at `size`.
+pub fn Faces.measure(f: Faces, w: Weight, size: f64, text: str) -> f64 {
+    let face = f.pick(w)
+    let sum = 0.0
+    for code in text.chars() { sum += face.glyph(code).advance + tracking(size) }
+    sum * size
+}
+
+/// Draws `text` with its baseline at `(x, y)`, everything already in device pixels. `size` in CSS
+/// pixels decides the tracking and `k` scales it, so spacing holds as the camera moves.
+pub fn Canvas.text(mut c: Canvas, f: Faces, w: Weight, size: f64, k: f64, x: f64, y: f64, text: str, color: Ink) {
+    let em = size * k
+    // Below this, letters are texture; skip them.
+    if em < 1.5 || y + em * 0.3 < c.y0.to_f64() || y - em > c.y1.to_f64() { return }
+    let face = f.pick(w)
+    let pen = x
+    for code in text.chars() {
+        let g = face.glyph(code)
+        if pen > c.x1.to_f64() { return }
+        if g.count > 0 && pen + em * 2.0 > c.x0.to_f64() {
+            c.outline(face.quads.view_of()[g.first..g.first + g.count], g.bounds, em, pen, y, color)
+        }
+        pen += (g.advance + tracking(size)) * em
+    }
+}

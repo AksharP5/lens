@@ -1,0 +1,220 @@
+/// Film: a screen recording of the take, shown in place of the drawn scene.
+namespace lens
+
+/// One picture from the recording, as planar YUV 4:2:0. Empty when the scene is drawn instead.
+pub struct Plate { pub w: u64, pub h: u64, pub px: std.bytes.Bytes }
+
+pub fn Plate.none() -> Plate { Plate { w: 0, h: 0, px: std.bytes.Bytes.new() } }
+
+/// How each output pixel along one axis mixes source pixels: `n` weights each, over sources `from[i]..`.
+priv struct Taps { n: u64, at: Vec<u64>, weight: Vec<f32> }
+
+/// Catmull-Rom: sharp when enlarging interface text, and smooth when stretched to shrink it.
+priv fn cubic(x: f64) -> f64 {
+    let a = x.abs()
+    if a < 1.0 { return (1.5 * a - 2.5) * a * a + 1.0 }
+    if a < 2.0 { return ((0.0 - 0.5 * a + 2.5) * a - 4.0) * a + 2.0 }
+    0.0
+}
+
+/// Taps for outputs `lo..hi`, where output `x`'s centre falls `(x + 0.5 - origin) * step` along `len`
+/// source pixels.
+priv fn taps(lo: u64, hi: u64, origin: f64, step: f64, len: u64) -> Taps {
+    let stretch = step.max(1.0)
+    let n = (stretch * 4.0).ceil().to_u64()
+    let out = Taps { n, at: [], weight: [] }
+    let last = (len - 1).to_f64()
+    for x in lo..hi {
+        let center = (x.to_f64() + 0.5 - origin) * step - 0.5
+        let first = (center - stretch * 2.0).floor() + 1.0
+        let sum = 0.0
+        for i in 0..n { sum += cubic((first + i.to_f64() - center) / stretch) }
+        for i in 0..n {
+            let s = first + i.to_f64()
+            out.at.push(s.clamp(0.0, last).to_u64())
+            out.weight.push((cubic((s - center) / stretch) / sum).to_f32())
+        }
+    }
+    out
+}
+
+/// Adds `w` times `row` to `sum`.
+@overflow(wrap)
+priv fn add(mut sum: [f32], row: [f32], w: f32) {
+    let ws = std.simd.f32x8.splat(w)
+    let n = row.len()
+    let k: u64 = 0
+    while k + 8 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(sum, k) + std.simd.f32x8.load_slice(row, k) * ws, mut sum, k)
+        k += 8
+    }
+    while k < n {
+        sum[k] += row[k] * w
+        k += 1
+    }
+}
+
+/// One plane of a plate, resampled a row at a time.
+priv struct Strip {
+    /// Where the plane starts in the plate, and its width.
+    from: u64
+    w: u64
+    h: Taps
+    v: Taps
+    wide: u64
+    /// The last few source rows resampled across, and which rows they are.
+    rows: Vec<f32>
+    held: Vec<u64>
+    row: Vec<f32>
+}
+
+priv fn Strip.new(from: u64, w: u64, h: u64, window: Box4, to: Patch) -> Strip {
+    let across = taps(to.x0, to.x1, window.x0, w.to_f64() / (window.x1 - window.x0), w)
+    let down = taps(to.y0, to.y1, window.y0, h.to_f64() / (window.y1 - window.y0), h)
+    let wide = to.x1 - to.x0
+    let keep = down.n + 1
+    Strip { from, w, wide, rows: Vec.filled(wide * keep, 0.0), held: Vec.filled(keep, h), row: Vec.filled(wide, 0.0), h: move across, v: move down }
+}
+
+/// Resamples the strip's `y`th output row into `s.row`.
+@overflow(wrap)
+priv fn Strip.read(mut s: Strip, px: [u8], y: u64) {
+    for v in mut s.row { v = 0.0 }
+    for i in y * s.v.n..(y + 1) * s.v.n {
+        let line = s.v.at[i]
+        let slot = line % s.held.len()
+        let at = slot * s.wide
+        if s.held[slot] != line {
+            s.held[slot] = line
+            let source = px[s.from + line * s.w..s.from + (line + 1) * s.w]
+            for x in 0..s.wide {
+                let k = x * s.h.n
+                // Four taps unless the picture is being shrunk.
+                let sum = source[s.h.at[k]].to_f32() * s.h.weight[k] + source[s.h.at[k + 1]].to_f32() * s.h.weight[k + 1]
+                    + source[s.h.at[k + 2]].to_f32() * s.h.weight[k + 2] + source[s.h.at[k + 3]].to_f32() * s.h.weight[k + 3]
+                for i in k + 4..k + s.h.n { sum += source[s.h.at[i]].to_f32() * s.h.weight[i] }
+                s.rows[at + x] = sum
+            }
+        }
+        add(mut s.row, s.rows.view_of()[at..at + s.wide], s.v.weight[i])
+    }
+}
+
+/// How much of pixel `x` lies between `a` and `b`.
+priv fn within(x: u64, a: f64, b: f64) -> f64 { ((x.to_f64() + 1.0).min(b) - x.to_f64().max(a)).clamp(0.0, 1.0) }
+
+/// One row of BT.709 limited-range video as pixels. Each chroma sample covers two of them.
+@overflow(wrap)
+priv fn color_row(luma: [f32], blue: [f32], red: [f32], odd: u64, mut out: [u32]) {
+    let lift = std.simd.f32x8.splat(-18.13)
+    let gain = std.simd.f32x8.splat(1.1644)
+    let us: [f32; 8] = [0.0; 8]
+    let vs: [f32; 8] = [0.0; 8]
+    let last: [f32; 8] = [0.0; 8]
+    let n = out.len()
+    let i: u64 = 0
+    while i < n {
+        let some = std.num.min(8, n - i)
+        for k in 0..some {
+            us[k] = blue[(i + k + odd) / 2] - 128.0
+            vs[k] = red[(i + k + odd) / 2] - 128.0
+        }
+        if some < 8 { for k in 0..some { last[k] = luma[i + k] } }
+        let l = (if some < 8 { std.simd.f32x8.from_array(last) } else { std.simd.f32x8.load_slice(luma, i) }) * gain + lift
+        let (u, v) = (std.simd.f32x8.from_array(us), std.simd.f32x8.from_array(vs))
+        let r = std.simd.f32x8.to_u32(std.simd.f32x8.clamp(l + v * std.simd.f32x8.splat(1.7927), 0.0, 255.0))
+        let g = std.simd.f32x8.to_u32(std.simd.f32x8.clamp(l - u * std.simd.f32x8.splat(0.2132) - v * std.simd.f32x8.splat(0.5329), 0.0, 255.0))
+        let b = std.simd.f32x8.to_u32(std.simd.f32x8.clamp(l + u * std.simd.f32x8.splat(2.1124), 0.0, 255.0))
+        let px = std.simd.u32x8.to_array((b << std.simd.u32x8.splat(16)) | (g << std.simd.u32x8.splat(8)) | r)
+        for k in 0..some { out[i + k] = px[k] }
+        i += 8
+    }
+}
+
+/// Draws the plate stretched over `window`.
+@overflow(wrap)
+pub fn Canvas.plate(mut c: Canvas, p: Plate, window: Box4) {
+    let (x0, x1) = reach(window.x0, window.x1, c.x0, c.x1)
+    let (y0, y1) = reach(window.y0, window.y1, c.y0, c.y1)
+    if x1 <= x0 || y1 <= y0 { return }
+    let to = Patch { x0, y0, x1, y1 }
+    let (half_w, half_h) = ((p.w + 1) / 2, (p.h + 1) / 2)
+    let luma = Strip.new(0, p.w, p.h, window, to)
+    // Video keeps color at half size, so that is as finely as it is resampled.
+    let small = Box4 { x0: window.x0 * 0.5, y0: window.y0 * 0.5, x1: window.x1 * 0.5, y1: window.y1 * 0.5 }
+    let half = Patch { x0: x0 / 2, y0: y0 / 2, x1: (x1 + 1) / 2, y1: (y1 + 1) / 2 }
+    let blue = Strip.new(p.w * p.h, half_w, half_h, small, half)
+    let red = Strip.new(p.w * p.h + half_w * half_h, half_w, half_h, small, half)
+    let px = p.px.view_of()
+    for y in y0..y1 {
+        luma.read(px, y - y0)
+        if y == y0 || y % 2 == 0 {
+            blue.read(px, y / 2 - half.y0)
+            red.read(px, y / 2 - half.y0)
+        }
+        let row = y * c.w
+        color_row(luma.row, blue.row, red.row, x0 % 2, mut c.px[row + x0..row + x1])
+        // The edges move by less than a pixel at a time, so they are blended.
+        let tall = within(y, window.y0, window.y1)
+        if tall < 1.0 { for x in x0..x1 { c.px[row + x] = over(0, c.px[row + x], steps(tall)) } }
+        for x in [x0, x1 - 1] {
+            let part = within(x, window.x0, window.x1)
+            if part < 1.0 { c.px[row + x] = over(0, c.px[row + x], steps(part)) }
+        }
+    }
+}
+
+/// A recording being decoded by ffmpeg, a frame at a time.
+pub linear struct Film { pub w: u64, pub h: u64, priv child: std.sys.IoChild, priv ahead: std.bytes.Bytes }
+
+pub fn no_ffmpeg(e: std.sys.IoError, tool: str) -> Fault {
+    Fault { msg: if e.kind is .NotFound { "$tool isn't on your PATH, and Lens needs it to read or write video" } else { "couldn't start $tool: ${e.kind.message()}" } }
+}
+
+/// `path` as ffmpeg should see it: a leading dash would read as an option.
+pub fn file_arg(path: str) -> str { if path.starts_with("-") { "./$path" } else { path.clone() } }
+
+/// The width and height of the recording at `path`.
+pub fn film_size(path: str) -> (u64, u64) needs { std.sys.Process } fails { Fault } {
+    let probe = std.sys.command("ffprobe")
+    for a in ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", file_arg(path)] { std.sys.arg(mut probe, a) }
+    let found = std.sys.Process.run_status(probe) catch { e => fail no_ffmpeg(e, "ffprobe") }
+    let size = found.stdout.trim().split("x")
+    if size.len() != 2 { fail Fault { msg: "$path has no video Lens can read: ${found.stderr.trim()}" } }
+    let w = std.num.parse_u64(size[0]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let h = std.num.parse_u64(size[1]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if w == 0 || h == 0 { fail Fault { msg: "$path has no video Lens can read" } }
+    (w, h)
+}
+
+/// Opens the recording at `path`, `from_ms` in, as `fps` frames a second.
+pub fn open_film(path: str, size: (u64, u64), fps: u64, from_ms: f64) -> Film needs { std.sys.Process } fails { Fault } {
+    let cmd = std.sys.command("ffmpeg")
+    // The last picture is held if the recording ends before the take does.
+    for a in ["-hide_banner", "-loglevel", "error", "-ss", "${from_ms.round().to_u64()}ms", "-i", file_arg(path), "-an", "-vf", "fps=$fps:start_time=0,tpad=stop=-1:stop_mode=clone,scale=out_color_matrix=bt709:out_range=tv", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"] { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail no_ffmpeg(e, "ffmpeg") }
+    Film { w: size.0, h: size.1, child: move child, ahead: std.bytes.Bytes.new() }
+}
+
+/// Reads the recording's next picture into `p`, or answers false.
+pub fn Film.next(mut f: Film, mut p: Plate) -> bool {
+    let size = f.w * f.h + 2 * ((f.w + 1) / 2) * ((f.h + 1) / 2)
+    p.w = f.w
+    p.h = f.h
+    std.mem.swap(mut p.px, mut f.ahead)
+    f.ahead.clear()
+    p.px.reserve(size + std.sys.READ_SPARE)
+    while p.px.len() < size {
+        let got = f.child.read_stdout_some(mut p.px) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { return false }
+    }
+    f.ahead.push_bytes(p.px.view_range(size, p.px.len()))
+    p.px.truncate(size)
+    true
+}
+
+pub fn Film.close(move f: Film) needs { std.sys.Process } {
+    let Film { child, .. } = move f
+    child.abort()
+}

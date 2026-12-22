@@ -1,0 +1,15 @@
+/// `lens`: a virtual camera director for software demos. It reads where things were on screen and
+/// when they mattered, plans one deterministic camera track for the whole take, and renders it.
+/// Everything is a plain function in one namespace; `main` parses arguments and wires the host.
+Package {
+    name: "lens"
+    version: "0.1.0"
+    src: "src"
+    entry: "lens.main"
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+    toolchain: "0.0.19"
+}

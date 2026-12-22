@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: 0.0.19
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood and ffmpeg
+        run: |
+          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -q
+          sudo apt-get install -qy ffmpeg
+      - run: blood check
+      - run: blood test
+      - run: blood build -o lens
+      - name: The example take is current
+        run: ./lens example | cmp - examples/take.json
+      - name: Film the example
+        run: |
+          ./lens check examples/take.json --portrait
+          ./lens render examples/take.json --portrait --edits examples/cuts.toml -o phone.mp4
+          test "$(ffprobe -v error -show_entries stream=width,height,nb_frames -of csv=p=0 phone.mp4)" = 1080,1920,900

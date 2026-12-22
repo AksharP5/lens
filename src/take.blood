@@ -1,0 +1,133 @@
+/// The take: what was on screen, moment by moment, and what mattered.
+///
+/// A take is full snapshots of on-screen elements, sorted by integer milliseconds from zero, with
+/// boxes in top-left CSS pixels listed back to front. Unknown fields are skipped, so a recorder may
+/// add its own. `docs/take.md` describes the format.
+namespace lens
+
+/// A take or an edit file that can't be used, said the way a person would fix it.
+@derive(Eq, Show)
+pub struct Fault { pub msg: str }
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f64, pub y: f64 }
+
+/// What an element is, for drawing it. A recorder that doesn't say gets `Box`.
+@derive(Copy, Eq, Show)
+pub enum Role { Box, Panel, Button, Input, Row, Badge, Label, Title, Menu, Avatar, Status }
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Plain, Muted, Accent, Success, Warning, Danger }
+
+pub struct Element {
+    pub id: u32
+    pub rect: Rect
+    pub text: str
+    pub role: Role
+    pub tone: Tone
+    /// Type size in CSS pixels, or 0 when the recorder didn't say.
+    pub size: f64
+}
+
+/// One moment of the scene. Its elements are `take.elements[first..first + count]`.
+@derive(Copy)
+pub struct Snapshot { pub t_ms: u64, pub first: u64, pub count: u64, pub focus: Option<u32> }
+
+@derive(Copy, Eq, Show)
+pub enum Action { Look, Click, Type }
+
+/// Something that happened on purpose: a click, typing, or "look here".
+pub struct Cue {
+    pub t_ms: u64
+    pub id: u32
+    pub action: Action
+    /// How long the viewer needs, when the author knows better than the planner.
+    pub hold_ms: u64
+    pub label: str
+}
+
+@derive(Copy)
+pub struct Sample { pub t_ms: u64, pub at: Point }
+
+pub struct Take {
+    pub width: f64
+    pub height: f64
+    pub duration_ms: u64
+    /// Element ids; every `id` elsewhere is an index into this.
+    pub names: Vec<str>
+    pub elements: Vec<Element>
+    pub snapshots: Vec<Snapshot>
+    pub cues: Vec<Cue>
+    pub cursor: Vec<Sample>
+}
+
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }
+
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x)
+    let y = a.y.min(b.y)
+    Rect { x, y, w: a.right().max(b.right()) - x, h: a.bottom().max(b.bottom()) - y }
+}
+
+/// How much of `r` lies under `cover`, from 0 to 1.
+pub fn Rect.covered(r: Rect, cover: Rect) -> f64 {
+    let w = r.right().min(cover.right()) - r.x.max(cover.x)
+    let h = r.bottom().min(cover.bottom()) - r.y.max(cover.y)
+    if w <= 0.0 || h <= 0.0 || r.w * r.h <= 0.0 { return 0.0 }
+    w * h / (r.w * r.h)
+}
+
+/// Whether `inner` lies within `r`, give or take `slack` pixels.
+pub fn Rect.holds(r: Rect, inner: Rect, slack: f64) -> bool {
+    inner.x >= r.x - slack && inner.y >= r.y - slack && inner.right() <= r.right() + slack && inner.bottom() <= r.bottom() + slack
+}
+
+pub fn Take.scene(t: Take) -> Rect { Rect { x: 0.0, y: 0.0, w: t.width, h: t.height } }
+
+/// The elements of snapshot `i`, back to front.
+pub fn Take.at(t: Take, i: u64) -> [Element] from { t } {
+    let s = t.snapshots[i]
+    t.elements.view_of()[s.first..s.first + s.count]
+}
+
+/// The snapshot showing at `t_ms`: the last one at or before it.
+pub fn Take.index_at(t: Take, t_ms: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = t.snapshots.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if t.snapshots[mid].t_ms <= t_ms { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Take.id_of(t: Take, name: str) -> Option<u32> {
+    for i in 0..t.names.len() {
+        if t.names[i] == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Where the cursor was at `ms`, between samples if need be.
+pub fn Take.cursor_at(t: Take, ms: f64) -> Option<Point> {
+    let n = t.cursor.len()
+    if n == 0 { return .None }
+    let lo: u64 = 0
+    let hi = n
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if t.cursor[mid].t_ms.to_f64() <= ms { lo = mid } else { hi = mid }
+    }
+    let a = t.cursor[lo]
+    if lo + 1 == n { return .Some(a.at) }
+    let b = t.cursor[lo + 1]
+    let span = b.t_ms.to_f64() - a.t_ms.to_f64()
+    if span <= 0.0 { return .Some(a.at) }
+    let u = ((ms - a.t_ms.to_f64()) / span).clamp(0.0, 1.0)
+    .Some(Point { x: std.f64.lerp(a.at.x, b.at.x, u), y: std.f64.lerp(a.at.y, b.at.y, u) })
+}

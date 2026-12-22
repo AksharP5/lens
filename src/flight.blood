@@ -1,0 +1,70 @@
+/// Flight: the path between two framings.
+///
+/// Panning and zooming at once has a best path, the one that covers the least *perceived* distance:
+/// pull back, travel, push in, all in one curve (van Wijk and Nuij, "Smooth and efficient zooming and
+/// panning", 2003). Its length is in the same units whatever the move, so Lens uses it both to cost a
+/// move and to time it.
+namespace lens
+
+/// How much a move prefers pulling back over sweeping past. 1.42 suits maps; a demo's viewer needs to
+/// keep their bearings, so Lens stays closer.
+priv const RHO: f64 = 1.15
+
+@derive(Copy)
+pub struct Flight {
+    pub from: Camera
+    pub to: Camera
+    /// Perceived length.
+    pub length: f64
+    priv d: f64
+    priv r0: f64
+}
+
+pub fn fly(from: Camera, to: Camera) -> Flight {
+    let d = (to.x - from.x).hypot(to.y - from.y)
+    let (w0, w1) = (from.w, to.w)
+    if d < w0 * 1e-6 {
+        return Flight { from, to, length: (w1 / w0).ln().abs() / RHO, d: 0.0, r0: 0.0 }
+    }
+    let p2 = RHO * RHO
+    let b0 = (w1 * w1 - w0 * w0 + p2 * p2 * d * d) / (2.0 * w0 * p2 * d)
+    let b1 = (w1 * w1 - w0 * w0 - p2 * p2 * d * d) / (2.0 * w1 * p2 * d)
+    // asinh, which keeps its precision where ln(sqrt(b^2 + 1) - b) would not.
+    let r0 = 0.0 - asinh(b0)
+    let r1 = 0.0 - asinh(b1)
+    Flight { from, to, length: (r1 - r0) / RHO, d, r0 }
+}
+
+priv fn asinh(x: f64) -> f64 { (x.abs() + (x * x + 1.0).sqrt()).ln().copysign(x) }
+
+/// The camera `u` of the way along, by perceived distance.
+pub fn Flight.at(f: Flight, u: f64) -> Camera {
+    if u <= 0.0 { return f.from }
+    if u >= 1.0 { return f.to }
+    let s = u * f.length * RHO
+    if f.d == 0.0 {
+        return Camera { x: f.to.x, y: f.to.y, w: f.from.w * (u * (f.to.w / f.from.w).ln()).exp() }
+    }
+    let w0 = f.from.w
+    let c0 = f.r0.cosh()
+    let gone = w0 / (RHO * RHO) * (c0 * (s + f.r0).tanh() - f.r0.sinh()) / f.d
+    Camera {
+        x: std.f64.lerp(f.from.x, f.to.x, gone),
+        y: std.f64.lerp(f.from.y, f.to.y, gone),
+        w: w0 * c0 / (s + f.r0).cosh(),
+    }
+}
+
+/// Ease in, travel, and settle for longer than it took to leave.
+priv const EASE: motion.Ease = motion.Ease.Bezier { x1: 0.44, y1: 0.0, x2: 0.24, y2: 1.0 }
+
+/// The camera at `u` of the move's time, eased.
+pub fn Flight.eased(f: Flight, u: f64) -> Camera {
+    f.at(motion.ease_at(EASE, u.clamp(0.0, 1.0).to_f32()).to_f64())
+}
+
+/// How long a move of this length should take.
+pub fn Flight.want_ms(f: Flight) -> f64 { (620.0 + f.length * 480.0).min(1900.0) }
+
+/// The least time it can take and still be followed by eye.
+pub fn Flight.least_ms(f: Flight) -> f64 { f.want_ms() * 0.66 }

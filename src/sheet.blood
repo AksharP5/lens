@@ -1,0 +1,200 @@
+/// Sheets: several cameras on one take, side by side, with what they did drawn underneath.
+namespace lens
+
+/// Text at a place on a sheet. `x` is its left edge.
+priv struct Note { x: f64, y: f64, size: f64, weight: Weight, faint: bool, text: str }
+
+/// How a track moved over time, as bars from the bottom of `area`.
+priv struct Graph { area: Box4, levels: Vec<f64>, color: u32 }
+
+/// One held shot on a timeline.
+priv struct Slot { area: Box4, color: u32, text: str }
+
+/// A camera's frame, drawn live over a small picture of the scene.
+@derive(Copy)
+priv struct Finder { feed: u64, color: u32 }
+
+pub struct Sheet {
+    priv ground: u32
+    priv notes: Vec<Note>
+    priv graphs: Vec<Graph>
+    priv slots: Vec<Slot>
+    /// Boxes a playhead crosses.
+    priv heads: Vec<Box4>
+    /// The feed that shows the whole scene, and the cameras drawn on it.
+    priv map: Option<u64>
+    priv finders: Vec<Finder>
+}
+
+/// A thing on a sheet that changes every frame.
+@derive(Copy)
+pub struct Mark { pub patch: Patch, area: Box4, stroke: f64, color: u32 }
+
+priv const COOL: u32 = 0x4C9BFF
+priv const WARM: u32 = 0xFFA24C
+priv const GROUND: u32 = 0x0A0C10
+priv const CHALK: u32 = 0xF1F2F4
+
+/// The picture's speed at each frame, eased into `[0, 1]` so small shakes show beside big moves.
+priv fn levels(track: Track) -> Vec<f64> {
+    let out: Vec<f64> = [0.0]
+    for i in 1..track.frames.len() {
+        let (a, b) = (track.frames[i - 1], track.frames[i])
+        out.push(if b.under.is_some() { 0.0 } else { (speed(a.cam, b.cam, track.format.fps) / 4.5).min(1.0).sqrt() })
+    }
+    out
+}
+
+pub fn percent(v: f64) -> str { "${(v * 100.0).round().to_u64()}%" }
+
+pub fn tenths(v: f64) -> str {
+    let n = (v * 10.0).round().to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+priv fn Sheet.new() -> Sheet { Sheet { ground: GROUND, notes: [], graphs: [], slots: [], heads: [], map: .None, finders: [] } }
+
+priv fn Sheet.note(mut s: Sheet, x: f64, y: f64, size: f64, weight: Weight, faint: bool, text: str) {
+    s.notes.push(Note { x, y, size, weight, faint, text: text.clone() })
+}
+
+/// Cursor following and Lens on the same take, with their motion and scores.
+pub fn versus(t: Take, look: Look, fps: u64, portrait: bool, how: Motion, edits: [Edit]) -> (Sheet, Vec<Feed>) {
+    let (w, h, y): (u64, u64, u64) = if portrait { (504, 896, 92) } else { (896, 504, 142) }
+    let format = Format.of(w, h, fps, false)
+    let sheet = Sheet.new()
+    let feeds: Vec<Feed> = []
+    let tracks: Vec<Track> = [follow(t, look.faces, format), plan(t, look.faces, format, how, edits).track(t)]
+    let left: u64 = if portrait { 56 } else { 42 }
+    for track in move tracks {
+        let first = feeds.is_empty()
+        let s = score(t, look.faces, track)
+        let color = if first { WARM } else { COOL }
+        // The notes go under a landscape picture and beside a portrait one.
+        let (x, area) = if portrait {
+            let x = (left + w + 48).to_f64()
+            (x, Box4 { x0: x, y0: 848.0, x1: x + 316.0, y1: 988.0 })
+        } else {
+            let x = left.to_f64()
+            (x, Box4 { x0: x, y0: 706.0, x1: x + 896.0, y1: 846.0 })
+        }
+        sheet.note(x, if portrait { 126.0 } else { 104.0 }, 34.0, .Semibold, false, if first { "Following the cursor" } else { "Lens" })
+        sheet.graphs.push(Graph { area, levels: levels(track), color })
+        sheet.heads.push(area)
+        let facts: [(str, str); 3] = [
+            (percent(s.seen), "target in frame"),
+            (percent(s.read), "readable"),
+            ("${s.turns}", if s.turns == 1 { "reversal" } else { "reversals" }),
+        ]
+        let i: f64 = 0.0
+        for (value, name) in facts {
+            let (at, down): (f64, f64) = if portrait { (x, 270.0 + i * 170.0) } else { (x + i * 300.0, 946.0) }
+            sheet.note(at, down, 52.0, .Semibold, false, value)
+            sheet.note(at, down + 44.0, 24.0, .Regular, true, name)
+            i += 1.0
+        }
+        feeds.push(Feed { pane: Pane { x: left, y, w, h }, track: move track, captions: false })
+        left += if portrait { 930 } else { w + 44 }
+    }
+    (sheet, feeds)
+}
+
+/// One take framed twice, with the scene and both cameras underneath.
+pub fn recompose(t: Take, look: Look, fps: u64, how: Motion, edits: [Edit]) -> (Sheet, Vec<Feed>) {
+    let captions = t.has_captions()
+    let sheet = Sheet.new()
+    let wide = Pane { x: 60, y: 60, w: 1216, h: 684 }
+    let tall = Pane { x: 1320, y: 60, w: 540, h: 960 }
+    let feeds: Vec<Feed> = []
+    let y = 814.0
+    for pane in [wide, tall] {
+        let format = Format.of(pane.w, pane.h, fps, captions)
+        let p = plan(t, look.faces, format, how, edits)
+        let color = if feeds.is_empty() { COOL } else { WARM }
+        let area = Box4 { x0: 448.0, y0: y, x1: 1276.0, y1: y + 58.0 }
+        for s in p.shots {
+            let per = (area.x1 - area.x0) / t.duration_ms.to_f64()
+            sheet.slots.push(Slot {
+                area: Box4 { x0: area.x0 + s.arrive_ms * per + 1.0, y0: area.y0, x1: area.x0 + s.leave_ms * per - 1.0, y1: area.y1 },
+                color, text: p.title(t, s),
+            })
+        }
+        sheet.finders.push(Finder { feed: feeds.len(), color })
+        feeds.push(Feed { pane, track: p.track(t), captions })
+        y += 82.0
+    }
+    sheet.heads.push(Box4 { x0: 448.0, y0: 802.0, x1: 1276.0, y1: 966.0 })
+    let map = Pane { x: 60, y: 790, w: 344, h: 230 }
+    let all = Shown { cam: Camera { x: t.width * 0.5, y: t.height * 0.5, w: (t.width / 344.0).max(t.height / 230.0) * 344.0 * 1.04 }, under: .None, mix: 1.0 }
+    sheet.map = .Some(feeds.len())
+    let format = Format.of(map.w, map.h, fps, false)
+    feeds.push(Feed { pane: map, track: Track { format, frames: Vec.filled(frame_count(t, fps), all) }, captions: false })
+    (sheet, feeds)
+}
+
+/// Draws the parts of a sheet that never change.
+pub fn Canvas.sheet(mut c: Canvas, look: Look, s: Sheet) {
+    let all = Patch { x0: 0, y0: 0, x1: c.w, y1: c.h }
+    c.clip(all)
+    c.fill(Box4 { x0: 0.0, y0: 0.0, x1: c.w.to_f64(), y1: c.h.to_f64() }, 0.0, ink(s.ground))
+    for n in s.notes {
+        c.text(look.faces, n.weight, n.size, 1.0, n.x, n.y, n.text, ink(CHALK).at(if n.faint { 0.6 } else { 1.0 }))
+    }
+    for g in s.graphs {
+        let wide = g.area.x1 - g.area.x0
+        for x in 0..wide.to_u64() {
+            let at = x.to_f64() / wide * (g.levels.len() - 1).to_f64()
+            let i = at.to_u64()
+            let level = std.f64.lerp(g.levels[i], g.levels[i + 1], at - i.to_f64())
+            let left = g.area.x0 + x.to_f64()
+            c.fill(Box4 { x0: left, y0: g.area.y1 - 2.0 - level * (g.area.y1 - g.area.y0 - 2.0), x1: left + 1.0, y1: g.area.y1 }, 0.0, ink(g.color))
+        }
+    }
+    for b in s.slots {
+        c.fill(b.area, 8.0, ink(b.color).at(0.22))
+        c.fill(Box4 { x1: b.area.x0 + 3.0, ..b.area }, 1.5, ink(b.color))
+        let text = fitted(look.faces, .Regular, 18.0, b.text, b.area.x1 - b.area.x0 - 20.0)
+        if text.len() > 10 || text == b.text { c.text(look.faces, .Regular, 18.0, 1.0, b.area.x0 + 13.0, (b.area.y0 + b.area.y1) * 0.5 + 6.5, text, ink(CHALK)) }
+    }
+}
+
+/// Rounds the corners of a picture sitting on a sheet.
+pub fn Canvas.round_pane(mut c: Canvas, p: Pane) {
+    c.clip(p.patch())
+    let b = Box4 { x0: p.x.to_f64(), y0: p.y.to_f64(), x1: (p.x + p.w).to_f64(), y1: (p.y + p.h).to_f64() }
+    let r = 14.0
+    for q in corner_squares(b, r) {
+        let k = q.patch(p.patch())
+        for y in k.y0..k.y1 { for x in k.x0..k.x1 {
+            let at = y * c.w + x
+            c.px[at] = over(c.px[at], packed(GROUND), steps(outside_corner(b, r, x, y)))
+        } }
+    }
+}
+
+/// What moves on the sheet in frame `i`.
+pub fn Sheet.marks(s: Sheet, feeds: [Feed], i: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for h in s.heads {
+        let x = h.x0 + (h.x1 - h.x0) * i.to_f64() / feeds[0].track.frames.len().to_f64()
+        let area = Box4 { x0: x - 1.0, y0: h.y0 - 6.0, x1: x + 1.0, y1: h.y1 + 6.0 }
+        out.push(Mark { patch: area.patch(Patch { x0: 0, y0: 0, x1: SHEET_W, y1: SHEET_H }), area, stroke: 0.0, color: CHALK })
+    }
+    if s.map is .Some(m) {
+        let pane = feeds[m].pane
+        let e = eye(feeds[m].track.frames[i].cam, pane)
+        for f in s.finders {
+            let view = feeds[f.feed].track.frames[i].cam
+            let area = e.map(feeds[f.feed].track.format.view(view))
+            out.push(Mark { patch: area.patch(pane.patch()), area, stroke: 2.5, color: f.color })
+        }
+    }
+    out
+}
+
+pub const SHEET_W: u64 = 1920
+pub const SHEET_H: u64 = 1080
+
+pub fn Canvas.mark(mut c: Canvas, m: Mark) {
+    if m.stroke > 0.0 { c.ring(m.area, 5.0, m.stroke, ink(m.color)) } else { c.fill(m.area, 1.0, ink(m.color)) }
+}

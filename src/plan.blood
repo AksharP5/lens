@@ -1,0 +1,252 @@
+/// The planner: which beats share a shot, and when to move between shots.
+///
+/// It considers every way to split the beats into runs, frames each run once, and keeps the split that
+/// costs the viewer least: illegible type, time spent travelling, arriving late, leaving early. Because
+/// the whole take is known, one pass over it finds the true minimum. There is no feedback loop to tune
+/// and nothing that can oscillate; between moves the camera is exactly still.
+namespace lens
+
+/// How the camera gets from one shot to the next.
+@derive(Copy, Eq, Show)
+pub enum Motion {
+    /// One continuous move.
+    Fly
+    /// No camera movement: cut, with a short dissolve.
+    Reduced
+}
+
+/// One framing, held. The camera is still from `arrive_ms` until `leave_ms`.
+@derive(Copy)
+pub struct Shot {
+    pub cam: Camera
+    pub arrive_ms: f64
+    pub leave_ms: f64
+    /// The beats it covers, `first..last`.
+    pub first: u64
+    pub last: u64
+}
+
+/// A finished plan. `camera_at` is a pure function of time.
+pub struct Plan { pub format: Format, pub motion: Motion, pub beats: Vec<Beat>, pub shots: Vec<Shot>, priv flights: Vec<Flight> }
+
+/// What the picture is made of at one instant: a camera, and during a dissolve the one it replaces.
+@derive(Copy)
+pub struct Shown { pub cam: Camera, pub under: Option<Camera>, pub mix: f64 }
+
+priv const LEAD_MS: f64 = 100.0
+priv const LEAST_HOLD_MS: f64 = 800.0
+priv const DISSOLVE_MS: f64 = 260.0
+/// More beats than this never share a framing.
+priv const LONGEST_RUN: u64 = 8
+
+/// The costs, in seconds of a viewer's patience.
+priv const MOVE_COST: f64 = 0.75
+priv const TRAVEL_COST: f64 = 0.50
+priv const LATE_COST: f64 = 2.2
+priv const RUSHED_COST: f64 = 2.6
+priv const SMALL_COST: f64 = 3.4
+/// Words cut off by the edge of the picture.
+priv const CROPPED_COST: f64 = 2.0
+
+/// Words this close to the side of the picture, as a fraction of it, look cut off.
+priv const MARGIN: f64 = 0.035
+
+/// How far back to try standing.
+priv const STANDOFFS: [f64; 5] = [1.0, 0.88, 0.77, 0.68, 0.6]
+
+@derive(Copy)
+priv struct Run { cam: Camera, cost: f64, fits: bool }
+
+/// The words on screen halfway through each beat. Beat `i` owns `boxes[from[i]..from[i + 1]]`.
+priv struct Words { boxes: Vec<Rect>, from: Vec<u64> }
+
+priv fn words_of(t: Take, f: Faces, beats: [Beat]) -> Words {
+    let out = Words { boxes: [], from: [0] }
+    for b in beats {
+        if b.id.is_some() {
+            for e in t.at(t.index_at(((b.due_ms.max(b.start_ms) + b.end_ms) * 0.5).to_u64())) {
+                if !e.text.is_empty() { out.boxes.push(e.reading_box(f)) }
+            }
+        }
+        out.from.push(out.boxes.len())
+    }
+    out
+}
+
+/// The share of the words in view that the sides of the picture cut through, nearer the target
+/// counting for more.
+priv fn cropped(f: Format, cam: Camera, core: Rect, boxes: [Rect]) -> f64 {
+    let view = f.view(cam)
+    let (left, right) = (view.x + view.w * MARGIN, view.right() - view.w * MARGIN)
+    let middle = core.center().y
+    let (cut, all): (f64, f64) = (0.0, 0.0)
+    for r in boxes {
+        let y = r.y + r.h * 0.5
+        if y < view.y || y > view.bottom() || r.right() < left || r.x > right { continue }
+        let weight = r.w / (1.0 + (y - middle).abs() / 160.0)
+        all += weight
+        if r.x < left || r.right() > right { cut += weight }
+    }
+    if all > 0.0 { cut / all } else { 0.0 }
+}
+
+/// The best single framing for beats `first..last`, and what it costs in legibility.
+priv fn run_of(f: Format, scene: Rect, beats: [Beat], words: Words, first: u64, last: u64) -> Run {
+    let b = beats[first]
+    let (full, core, size) = (b.full, b.core, b.size)
+    for i in first + 1..last {
+        let n = beats[i]
+        full = full.union(n.full)
+        core = core.union(n.core)
+        if n.size > 0.0 && (size == 0.0 || n.size < size) { size = n.size }
+    }
+    let best = Run { cam: Camera { x: 0.0, y: 0.0, w: 1.0 }, cost: NOWHERE, fits: false }
+    for ease in STANDOFFS {
+        let cam = f.frame(scene, full, core, size, ease, b.pin)
+        let k = f.scale(cam)
+        let cost = 0.0
+        for i in first..last {
+            let n = beats[i]
+            if n.id is .None || n.pin.is_some() { continue }
+            let seconds = (n.end_ms - n.due_ms).clamp(500.0, 4000.0) / 1000.0
+            let small = (f.reading_scale(n.size) / k).ln().max(0.0)
+            let cut = cropped(f, cam, n.core, words.boxes.view_of()[words.from[i]..words.from[i + 1]])
+            cost += (SMALL_COST * small + CROPPED_COST * cut) * seconds
+        }
+        if cost < best.cost { best = Run { cam, cost, fits: f.safe_view(cam).holds(core, 1.0) } }
+        if b.pin.is_some() || b.id is .None { break }
+    }
+    best
+}
+
+/// When a move out of one shot and into beat `to` happens, and what is lost to the timing.
+@derive(Copy)
+priv struct Timing { leave: f64, arrive: f64, cost: f64 }
+
+priv fn time_move(how: Motion, flight: Flight, arrived: f64, from: Beat, to: Beat) -> Timing {
+    let aim = (to.due_ms - LEAD_MS).max(to.seen_ms).max(0.0)
+    // Free to go once the last thing here has landed and been read, or attention is already elsewhere.
+    let read = (from.start_ms.max(arrived) + from.need_ms).min(from.end_ms.max(arrived))
+    // A hand-made shot outranks both: the camera is there when it starts.
+    let free = if to.pin.is_some() && from.pin.is_none() { arrived } else { from.busy_ms.max(read.min(aim)).max(arrived) }
+    let (want, least): (f64, f64) = match how { .Fly => (flight.want_ms(), flight.least_ms()), .Reduced => (0.0, 0.0) }
+    let leave = free.max(aim - want)
+    let arrive = leave + (aim - leave).clamp(least, want)
+    let late = (arrive - aim).max(0.0)
+    let held = (leave - arrived) - LEAST_HOLD_MS.min(from.need_ms)
+    let unread = (from.need_ms - (leave - from.start_ms.max(arrived))).max(0.0)
+    Timing { leave, arrive, cost: (late * LATE_COST + (0.0 - held).max(0.0) * RUSHED_COST + unread * 0.6) / 1000.0 }
+}
+
+@derive(Copy)
+priv struct Best { cost: f64, arrive: f64, leave_prev: f64, prev: u64, run: Run }
+
+priv const NOWHERE: f64 = 1e18
+
+/// Opens and closes on the whole scene when there is time to spare, so a clip has a beginning and an
+/// end, and loops without a jump.
+priv fn with_bookends(t: Take, move beats: Vec<Beat>) -> Vec<Beat> {
+    let n = beats.len()
+    if n == 0 { return [wide_beat(t, 0.0, t.duration_ms.to_f64())] }
+    let last = beats[n - 1]
+    let spare = last.end_ms - last.busy_ms.max(last.start_ms + last.need_ms)
+    if last.id.is_some() && last.pin is .None && spare > 1900.0 {
+        let at = last.end_ms - 700.0
+        beats[n - 1].end_ms = at
+        beats.push(wide_beat(t, at, last.end_ms))
+    }
+    beats
+}
+
+/// Plans the camera for a whole take.
+pub fn plan(t: Take, f: Faces, format: Format, how: Motion, pins: [Edit]) -> Plan {
+    let beats = with_bookends(t, with_edits(t, f, beats_of(t, f), pins, format))
+    let words = words_of(t, f, beats)
+    let scene = t.scene()
+    let n = beats.len()
+    // table[end * LONGEST_RUN + (len - 1)]: the best plan whose last shot covers `len` beats up to `end`.
+    let blank = Best { cost: NOWHERE, arrive: 0.0, leave_prev: 0.0, prev: 0, run: Run { cam: Camera { x: 0.0, y: 0.0, w: 1.0 }, cost: 0.0, fits: false } }
+    let table: Vec<Best> = Vec.filled(n * LONGEST_RUN, blank)
+    for end in 0..n {
+        for len in 1..=LONGEST_RUN {
+            if len > end + 1 { break }
+            let first = end + 1 - len
+            // The whole scene and hand-made shots stand alone.
+            let alone = beats[first].id is .None || beats[first].pin.is_some()
+            if len > 1 && (alone || beats[first + 1].id is .None || beats[first + 1].pin.is_some()) { break }
+            let run = run_of(format, scene, beats, words, first, end + 1)
+            if len > 1 && !run.fits { break }
+            let slot = end * LONGEST_RUN + len - 1
+            if first == 0 {
+                table[slot] = Best { cost: run.cost, arrive: 0.0, leave_prev: 0.0, prev: 0, run }
+                continue
+            }
+            for back in 1..=LONGEST_RUN {
+                if back > first { break }
+                let p = table[(first - 1) * LONGEST_RUN + back - 1]
+                if p.cost >= NOWHERE { continue }
+                let flight = fly(p.run.cam, run.cam)
+                let timing = time_move(how, flight, p.arrive, beats[first - 1], beats[first])
+                let travel = match how { .Fly => MOVE_COST + TRAVEL_COST * flight.length, .Reduced => MOVE_COST * 2.0 }
+                let cost = p.cost + run.cost + timing.cost + travel
+                if cost < table[slot].cost {
+                    table[slot] = Best { cost, arrive: timing.arrive, leave_prev: timing.leave, prev: back, run }
+                }
+            }
+        }
+    }
+    let shots: Vec<Shot> = []
+    let end = n
+    let len: u64 = 1
+    for l in 1..=LONGEST_RUN {
+        if l <= n && table[(n - 1) * LONGEST_RUN + l - 1].cost < table[(n - 1) * LONGEST_RUN + len - 1].cost { len = l }
+    }
+    let leave = t.duration_ms.to_f64()
+    while end > 0 {
+        let b = table[(end - 1) * LONGEST_RUN + len - 1]
+        shots.push(Shot { cam: b.run.cam, arrive_ms: b.arrive, leave_ms: leave.max(b.arrive), first: end - len, last: end })
+        leave = b.leave_prev
+        end -= len
+        len = b.prev
+    }
+    shots.reverse()
+    let flights: Vec<Flight> = []
+    for i in 0..shots.len() { if i + 1 < shots.len() { flights.push(fly(shots[i].cam, shots[i + 1].cam)) } }
+    Plan { format, motion: how, beats, shots, flights }
+}
+
+/// What a shot shows, for people.
+pub fn Plan.title(p: Plan, t: Take, s: Shot) -> str {
+    let out = ""
+    for i in s.first..s.last {
+        let b = p.beats[i]
+        if !out.is_empty() { out.push(" + ") }
+        out.push(if b.pin.is_some() { "your shot" } else if b.id is .Some(id) { t.names[id.to_u64()].clone() } else { "everything" })
+    }
+    out
+}
+
+/// The picture at `ms`.
+pub fn Plan.at(p: Plan, ms: f64) -> Shown {
+    let lo: u64 = 0
+    let hi = p.shots.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if p.shots[mid - 1].leave_ms <= ms { lo = mid } else { hi = mid }
+    }
+    // `lo` is the shot being held, or the one being flown to.
+    let s = p.shots[lo]
+    if lo == 0 { return Shown { cam: s.cam, under: .None, mix: 1.0 } }
+    let left = p.shots[lo - 1].leave_ms
+    match p.motion {
+        .Fly => {
+            if ms >= s.arrive_ms { return Shown { cam: s.cam, under: .None, mix: 1.0 } }
+            Shown { cam: p.flights[lo - 1].eased((ms - left) / (s.arrive_ms - left)), under: .None, mix: 1.0 }
+        }
+        .Reduced => {
+            let u = ((ms - left) / DISSOLVE_MS).min(1.0)
+            if u >= 1.0 { return Shown { cam: s.cam, under: .None, mix: 1.0 } }
+            Shown { cam: s.cam, under: .Some(p.shots[lo - 1].cam), mix: u * u * (3.0 - 2.0 * u) }
+        }
+    }
+}

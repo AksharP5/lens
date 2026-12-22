@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#c026d3"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">L</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lens">
+  <rect width="64" height="64" rx="14" fill="#0A0C10"/>
+  <rect x="11" y="21" width="42" height="24" rx="5" fill="none" stroke="#4C9BFF" stroke-width="4"/>
+  <rect x="29" y="10" width="17" height="44" rx="5" fill="none" stroke="#FFA24C" stroke-width="4"/>
 </svg>

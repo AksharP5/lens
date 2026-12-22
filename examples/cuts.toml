@@ -1,0 +1,14 @@
+# Hold on the whole issue for a moment after it opens, but only on a wide screen.
+[[shot]]
+at = 5600
+until = 6900
+target = ["detail-title", "status"]
+format = "landscape"
+
+# Push in on the menu, tighter than Lens would.
+[[shot]]
+at = 8200
+until = 9900
+target = "status"
+zoom = 5
+format = "portrait"
