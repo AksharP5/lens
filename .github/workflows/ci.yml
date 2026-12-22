@@ -27,6 +27,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           sudo apt-get update -q
           sudo apt-get install -qy ffmpeg
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood build -o lens

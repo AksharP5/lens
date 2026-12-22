@@ -31,6 +31,7 @@ You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19 and ffmp
 
 ```sh
 git clone https://github.com/AksharP5/lens && cd lens
+blood pkg fetch
 blood build -o lens
 
 ./lens example -o take.json
