@@ -8,9 +8,9 @@
 
 [Get started](#get-started) · [Demo scripts](docs/scripts.md) · [Pull requests](docs/pull-requests.md) · [Hand-made shots](docs/edits.md) · [How it works](docs/how-it-works.md)
 
-<img src="assets/demo.webp" width="100%" alt="An issue tracker filmed in landscape and portrait at the same time. A small map shows where each camera is pointing.">
+<img src="assets/demo.webp" width="100%" alt="An issue tracker filmed on a desktop and on a phone, side by side. Bars underneath show each camera's shots.">
 
-A 17 line script, filmed once in a real browser, framed separately for a wide screen and a phone.
+One 17 line script, run in a desktop window and again in a phone's. The bars are the shots Lens chose.
 
 </div>
 
@@ -95,7 +95,7 @@ One script, two versions of the app. Lens films both and keeps them in step, so 
 | `lens plan` | Prints the shot list. `-o track.json` writes the camera for every frame, for another renderer |
 | `lens check` | Scores the plan against a camera that follows the cursor |
 | `lens compare` | Films both cameras side by side |
-| `lens recompose` | Films landscape and portrait side by side |
+| `lens recompose` | Films landscape and portrait side by side. `--phone take/phone/take.json` uses the real phone recording |
 | `lens example` | Writes the example take |
 
 `lens film --keep take/` keeps the recording, and the phone's in `take/phone/`. The other commands read its `take.json`, so you can try framings without running the app again.

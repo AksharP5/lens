@@ -6,8 +6,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 ./lens example -o examples/take.json
-./lens film examples/tracker/demo.ts --keep "$tmp/tracker"
-./lens recompose "$tmp/tracker/take.json" -o assets/demo.mp4
+./lens film examples/tracker/demo.ts --keep "$tmp/tracker" -o "$tmp/desktop.mp4" --phone "$tmp/phone.mp4"
+./lens recompose "$tmp/tracker/take.json" --phone "$tmp/tracker/phone/take.json" -o assets/demo.mp4
 ./lens compare examples/take.json --portrait -o "$tmp/compare.mp4"
 app="file://$PWD/examples/tracker/index.html"
 ./lens film examples/tracker/status.ts --before "$app?v=1" --url "$app" -o "$tmp/diff.mp4"
