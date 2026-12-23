@@ -133,9 +133,9 @@ priv fn png_of(c: Canvas) -> Vec<u8> fails { image.Error } {
     image.png_encode(image.Image { w: c.w.to_u32(), h: c.h.to_u32(), pixels: move pixels })?
 }
 
-/// Every shot of `p` on one page as a PNG, each soon after the last thing that happens in it.
+/// Everything done in `t` on one page as a PNG, as `p` films it.
 pub fn shots_png(t: Take, look: Look, p: Plan, footage: Footage, videos: [str], captions: bool) -> Vec<u8> needs { std.sys.Process } fails { Fault, image.Error } {
-    let page = Page.new(t, p)
+    let page = Page.new(t, look, p)
     let c = Canvas.new(page.w, page.h)
     c.sheet(look, page.sheet)
     let sizes: Vec<(u64, u64)> = []

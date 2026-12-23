@@ -54,7 +54,7 @@ If only one version can run at a time, film each with its own `--keep`, then `le
 
 ## 4. Look at it
 
-You can't play a video, so look at every shot as a picture:
+You can't play a video, so look at a picture of what every action did:
 
 ```sh
 lens shots take/take.json -o shots.png
@@ -63,9 +63,9 @@ lens shots take/phone/take.json --portrait -o phone-shots.png
 
 For a before and after clip, take frames from the video itself: `ffmpeg -i change.mp4 -vf fps=1,scale=960:-2 frame-%02d.png`.
 
-Check each shot: the thing its action changed is in frame and readable, the text isn't cut off, and nothing private, empty or broken is showing. Fix the script and film again. When only the framing is wrong, `lens render take/take.json --edits cuts.toml` reframes without running the app, and https://github.com/AksharP5/lens/blob/main/docs/edits.md has the format.
+Check each picture: the thing its action changed is in frame and readable, the text isn't cut off, and nothing private, empty or broken is showing. Fix the script and film again. When only the framing is wrong, `lens render take/take.json --edits cuts.toml` reframes without running the app, and https://github.com/AksharP5/lens/blob/main/docs/edits.md has the format.
 
-Done when every shot passes, on every clip you were asked for.
+Done when every picture passes, on every clip you were asked for.
 
 ## 5. Hand it over
 
