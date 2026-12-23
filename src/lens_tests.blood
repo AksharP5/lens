@@ -255,17 +255,19 @@ test "a long caption stays in the picture" {
     for y in 0..pane.h { assert c.px[y * pane.w] == 0 && c.px[y * pane.w + pane.w - 1] == 0 }
 }
 
-test "a page of shots has a picture for each, inside the shot and the page" {
+test "a page of shots shows what every action did, before the next one" {
     let t = example_take()
+    let look = Look.new(.Dark)
     for format in [wide(), tall()] {
-        let p = plan(t, Faces.load(), format, .Fly, [])
-        let page = Page.new(t, p)
-        assert page.cells.len() == p.shots.len()
-        for i in 0..page.cells.len() {
-            let (cell, s) = (page.cells[i], p.shots[i])
-            assert cell.ms >= s.arrive_ms && cell.ms <= s.leave_ms
-            assert cell.pane.x + cell.pane.w <= page.w && cell.pane.y + cell.pane.h <= page.h
+        let p = plan(t, look.faces, format, .Fly, [])
+        let page = Page.new(t, look, p)
+        for i in 0..t.cues.len() {
+            let from = t.cues[i].t_ms.to_f64()
+            let to = if i + 1 < t.cues.len() { t.cues[i + 1].t_ms } else { t.duration_ms }.to_f64()
+            assert page.cells.any({ c => c.ms > from && c.ms < to })
         }
+        for s in p.shots { assert page.cells.any({ c => c.ms >= s.arrive_ms && c.ms <= s.leave_ms }) }
+        for c in page.cells { assert c.pane.x + c.pane.w <= page.w && c.pane.y + c.pane.h <= page.h }
     }
 }
 

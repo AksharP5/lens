@@ -87,7 +87,7 @@ lens render take/take.json -o square.mp4 --size 1080x1080
 lens render take/take.json -o demo.mp4 --edits cuts.toml
 ```
 
-`lens shots take/take.json -o shots.png` puts every shot on one page, which is the quickest way to check a clip.
+`lens shots take/take.json -o shots.png` puts a picture of every action's result on one page, which is the quickest way to check a clip.
 
 The folder holds screenshots of everything the browser showed, so treat it like any other recording of your app.
 

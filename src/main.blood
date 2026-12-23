@@ -89,7 +89,7 @@ enum Lens {
         framing: Framing,
         styling: Styling,
     },
-    @cli.Command(help: "Save every shot on one page as a PNG, to check a clip without playing it")
+    @cli.Command(help: "Save a picture of every action's result on one page, to check a clip without playing it")
     Shots {
         @cli.Command(positional: true, value_name: "TAKE", help: "The take, as JSON; - reads standard input")
         take: str,

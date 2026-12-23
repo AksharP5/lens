@@ -178,29 +178,55 @@ pub fn abreast(takes: [Take], look: Look, light: bool, fps: u64, how: Motion, ca
     Pair { sheet, feeds, w: wide, h: LABELS + h + if captions { CAPTIONS } else { EDGE } }
 }
 
-/// One shot on a page of them, as it looks at `ms`.
+/// One moment on a page of them.
 @derive(Copy)
 pub struct Cell { pub pane: Pane, pub ms: f64 }
 
-/// A page with every shot of a plan, to check a clip without playing it.
+/// A page of the moments that matter in a plan, to check a clip without playing it.
 pub struct Page { pub sheet: Sheet, pub cells: Vec<Cell>, pub w: u64, pub h: u64 }
 
-pub fn Page.new(t: Take, p: Plan) -> Page {
+/// What a click did shows this long after it.
+priv const RESULT_MS: f64 = 1000.0
+
+/// When to look at each thing done in `t`, once its result shows and the camera is there, and what it was.
+priv fn results(t: Take, p: Plan) -> Vec<(f64, str)> {
+    let done: Vec<u64> = []
+    for i in 0..t.cues.len() {
+        // A `look` right after a click, or after typing, is the camera turning to the result.
+        if i > 0 && t.cues[i].action == .Look && (t.cues[i - 1].action == .Type || t.cues[i].t_ms - t.cues[i - 1].t_ms < 1000) { continue }
+        done.push(i)
+    }
+    let out: Vec<(f64, str)> = []
+    for n in 0..done.len() {
+        let c = t.cues.get_view(done[n]) ?? continue
+        // Before the pointer sets off for the next one.
+        let next = if n + 1 < done.len() { t.cues[done[n + 1]].t_ms.to_f64() - 100.0 } else { t.duration_ms.to_f64() - 20.0 }
+        let at = if c.action == .Type { next } else { next.min(c.t_ms.to_f64() + RESULT_MS) }
+        for s in p.shots { if at < s.arrive_ms && s.arrive_ms < next.min(at + 700.0) { at = s.arrive_ms } }
+        out.push((at, "${match c.action { .Click => "click", .Type => "type in", .Look => "look at" }} ${t.names[c.id.to_u64()]}"))
+    }
+    out
+}
+
+/// A picture after everything that is done, and of every shot in which nothing is.
+pub fn Page.new(t: Take, look: Look, p: Plan) -> Page {
     let across: u64 = if p.format.portrait() { 5 } else { 3 }
     let w = (SHEET_W - EDGE * (across + 1)) / across / 2 * 2
     let h = w * p.format.h / p.format.w / 2 * 2
+    let moments = results(t, p)
+    for s in p.shots {
+        let shown = moments.any({ m => m.0 >= s.arrive_ms && m.0 <= s.leave_ms })
+        if !shown { moments.push(((s.arrive_ms + s.leave_ms) * 0.5, "")) }
+    }
+    moments.sort_by({ a, b => std.Ord.cmp(a.0.to_u64(), b.0.to_u64()) })
     let sheet = Sheet.new()
     let cells: Vec<Cell> = []
-    for s in p.shots {
+    for (ms, what) in moments {
         let n = cells.len()
         let pane = Pane { x: EDGE + n % across * (w + EDGE), y: LABELS + n / across * (h + LABELS), w, h }
-        sheet.note(pane.x.to_f64() + 2.0, pane.y.to_f64() - 16.0, 22.0, .Semibold, false, "${tenths(s.arrive_ms / 1000.0)} to ${tenths(s.leave_ms / 1000.0)} s, ${tenths(p.format.zoom(t.scene(), s.cam))}x")
-        let last = s.arrive_ms
-        for c in t.cues {
-            let at = c.t_ms.to_f64()
-            if at >= s.arrive_ms - 50.0 && at <= s.leave_ms { last = at }
-        }
-        cells.push(Cell { pane, ms: (last + 800.0).min(s.leave_ms - 20.0).max(s.arrive_ms) })
+        let title = "${tenths(ms / 1000.0)} s${if what.is_empty() { "" } else { ", " }}$what"
+        sheet.note(pane.x.to_f64() + 2.0, pane.y.to_f64() - 16.0, 22.0, .Semibold, false, fitted(look.faces, .Semibold, 22.0, title, w.to_f64()))
+        cells.push(Cell { pane, ms })
     }
     Page { sheet, w: SHEET_W, h: (cells.len() + across - 1) / across * (h + LABELS) + EDGE, cells }
 }

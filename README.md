@@ -61,7 +61,7 @@ lens film demo.js -o demo.mp4
 
 ## Ask your agent
 
-Lens comes with a [skill](skills/lens/SKILL.md) that teaches a coding agent to write the script, film it, and check every shot before handing it over.
+Lens comes with a [skill](skills/lens/SKILL.md) that teaches a coding agent to write the script, film it, and check every step before handing it over.
 
 ```sh
 npx skills add AksharP5/lens
@@ -90,7 +90,7 @@ One script, two versions of the app. Lens films both and keeps them in step, so 
 | `lens film` | Runs a script against your app and films it as `.mp4`, `.mov`, `.webm`, `.webp` or `.gif` |
 | `lens diff` | Films two recordings of one script side by side, before a change and after it |
 | `lens render` | Films a recording you already have. `-o -` writes raw video |
-| `lens shots` | Saves every shot on one page as a PNG, to check a clip without playing it |
+| `lens shots` | Saves a picture of every action's result on one page, to check a clip without playing it |
 | `lens still` | Saves one frame as a PNG |
 | `lens plan` | Prints the shot list. `-o track.json` writes the camera for every frame, for another renderer |
 | `lens check` | Scores the plan against a camera that follows the cursor |
