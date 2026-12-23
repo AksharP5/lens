@@ -7,6 +7,7 @@ pub const RECORDER: str = r##"// Runs a Playwright script at a human pace and re
 //
 //   node recorder.ts '{"script":"demo.ts","out":"take/", ...}'
 
+import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
@@ -738,6 +739,7 @@ class Director {
         })
         return done.catch((e: Error) => {
           e.stack += `\n${called}` // The wrapping hides which line of the script this was.
+          e.message = e.message.replace(/^[\w.]+(?=: )/, name) // Lens may have failed at something the script never asked for.
           throw e
         })
       }
@@ -944,12 +946,22 @@ async function launch(chromium: BrowserType, density: number, chosen?: string) {
   return chromium.launch({ executablePath: found, args })
 }
 
+/** Loads the script. Node only says where a mistake in a .js file's grammar is when it is asked to check the file. */
+async function load(file: string): Promise<{ default?: (demo: Demo) => Promise<void>; use?: BrowserContextOptions }> {
+  return import(pathToFileURL(file).href).catch((e: unknown) => {
+    if (!(e instanceof SyntaxError)) throw e
+    const reports = [e.stack ?? "", spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).stderr]
+    const [found] = reports.map((r) => r.split(/\n+ {4}at /)[0]!).filter((r) => r.includes(`${file}:`))
+    throw found ? new Error(found) : e
+  })
+}
+
 async function record({ script, out, url, width, height, phone = false, before = false, browser: chosen }: Options) {
   Error.stackTraceLimit = 40 // The script's own line is under Playwright's.
   const file = resolve(script)
   if (!existsSync(file)) throw new Error(`${script} doesn't exist`)
   const { chromium, devices } = playwright(file)
-  const demo: { default?: (demo: Demo) => Promise<void>; use?: BrowserContextOptions } = await import(pathToFileURL(file).href)
+  const demo = await load(file)
   if (typeof demo.default !== "function") throw new Error(`${script} needs a default export: export default async ({ page }) => { ... }`)
 
   // A phone's window is small, and a close-up of it still has to be sharp.
@@ -969,6 +981,9 @@ async function record({ script, out, url, width, height, phone = false, before =
     if (url) await page.goto(url)
     const { caption, look, offCamera } = director
     await demo.default({ page, context, caption, look, offCamera, phone, before })
+    if (context.pages().every((p) => p.url() === "about:blank") && !await page.evaluate(() => document.body.hasChildNodes()).catch(() => true)) {
+      throw new Error(`${script} didn't open a page. Start it with page.goto, or use --url`)
+    }
     await director.finish()
     await sampling
     await footage.finish()
@@ -993,7 +1008,8 @@ if (process.argv[2]) {
   const code = await record(options).then(() => 0, (e: unknown) => {
     if (!(e instanceof Error)) throw e
     // Playwright's message says what it was waiting for; the script's own line says where.
-    const at = e.stack?.split("\n").find((line) => line.includes(pathToFileURL(resolve(options.script)).href))
+    const file = resolve(options.script)
+    const at = e.stack?.split("\n").find((line) => line.includes(`${file}:`) || line.includes(pathToFileURL(file).href))
     const line = at && /:(\d+):\d+\)?$/.exec(at)?.[1]
     console.error(line ? `${options.script}:${line}: ${e.message}` : e.message)
     return 1

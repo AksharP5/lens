@@ -30,14 +30,14 @@ struct Styling {
 @derive(cli.Command)
 @cli.Command(
     about: "A camera director for software demos.",
-    after_help: "Start with:\n  lens film demo.ts --url http://localhost:3000 -o demo.mp4 --phone phone.mp4",
+    after_help: "Start with:\n  lens film demo.js",
 )
 enum Lens {
     @cli.Command(help: "Run a Playwright script against your app and film it")
     Film {
         @cli.Command(positional: true, value_name: "SCRIPT", help: "A .ts or .js file whose default export takes { page }")
         script: str,
-        @cli.Command(short: "o", value_name: "FILE", help: "Where to write: .mp4, .mov, .webm, .webp or .gif")
+        @cli.Command(short: "o", value_name: "FILE", help: "Where to write: .mp4, .mov, .webm, .webp or .gif [default: the script's name, as .mp4]")
         output: Option<str>,
         @cli.Command(value_name: "FILE", help: "Run it again in a phone's window and film that, 1080x1920, into this file")
         phone: Option<str>,
@@ -326,6 +326,13 @@ fn diff(before: str, after: str, p: Pairing, audio: Option<str>, output: str) ne
     export(Reel { look: move look, takes: move takes, feeds: move feeds, w, h, fps, sheet: .Some(move sheet), footage }, videos, audio, output)?
 }
 
+/// "demo" for "clips/demo.ts".
+fn stem(path: str) -> str {
+    let name = std.path.file_name(path) catch { std.NotFound => return path.clone() }
+    let extension = std.path.extension(path) catch { std.NotFound => return name }
+    name.strip_suffix(".$extension") ?? name
+}
+
 /// A new folder for a recording nobody asked to keep.
 fn scratch() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let dir = std.path.join(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp", "lens-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
@@ -336,6 +343,9 @@ fn scratch() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Cl
 /// A phone's window under its browser's bars, in CSS pixels.
 const PHONE: (u64, u64) = (390, 620)
 
+/// Says what is going on, to a person who is watching.
+fn progress(text: str) needs { std.sys.Stdio } { if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(text) } }
+
 /// Records `shoot` in `dir`, and `before` too if there is an older version, and films what came of it into `file`.
 fn develop(shoot: Shoot, before: Option<str>, dir: str, file: Option<str>, audio: Option<str>, framing: Framing, light: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
@@ -345,8 +355,10 @@ fn develop(shoot: Shoot, before: Option<str>, dir: str, file: Option<str>, audio
         std.sys.Fs.make_dir_all(inner)?
         old = .Some(record(Shoot { before: true, url: .Some(url.clone()), ..shoot.clone() }, inner)?)
     }
+    progress("Running ${shoot.script}${if shoot.phone { " in a phone's window" } else { "" }}")
     let path = record(shoot, dir)?
     let name = file ?? return
+    progress("Filming $name")
     if old is .Some(first) {
         diff(first, path, Pairing { fps: framing.fps, reduced_motion: framing.reduced_motion, no_captions: framing.no_captions, light }, audio, name)?
         say("$name\n")?
@@ -361,7 +373,7 @@ fn develop(shoot: Shoot, before: Option<str>, dir: str, file: Option<str>, audio
 fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Fault, std.sys.IoError, image.Error } {
     match command {
         .Film { script, output, phone, url, before, window, keep, browser, audio, framing, light } => {
-            if output.is_none() && phone.is_none() && keep.is_none() { fail Fault { msg: "say where to write the film, like -o demo.mp4" } }
+            let output: Option<str> = if output.is_none() && phone.is_none() && keep.is_none() { .Some("${stem(script)}.mp4") } else { output.clone() }
             for file in [output.clone(), phone.clone()] {
                 if file is .Some(name) {
                     check_output(name)?
@@ -450,6 +462,9 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
+    if std.os.args_bytes().is_empty() {
+        cli.parse_versioned<Lens>("lens", VERSION, ["--help"]) catch { page => return cli.report(page) }
+    }
     provide { std.tasks.PoolTasks } {
         cli.run_as<Lens>("lens", VERSION, |command: Lens| -> u8 {
             let wrong = try {

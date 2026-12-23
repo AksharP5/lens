@@ -188,7 +188,27 @@ test("a script that fails says where, and leaves nothing behind", () => {
   writeFileSync(script, `export default async ({ page }) => {\n  page.setDefaultTimeout(300)\n  await page.getByText("Nope").click()\n}\n`)
   const done = spawnSync(lens, ["film", script, "-o", join(dir, "never.mp4")], { encoding: "utf8", timeout: 60_000 })
   assert.equal(done.status, 1)
-  assert.match(done.stderr, /broken\.ts:3: .*Timeout 300ms/)
+  assert.match(done.stderr, /broken\.ts:3: click: Timeout 300ms/)
   assert.ok(!readdirSync(dir).includes("never.mp4"))
   assert.deepEqual(readdirSync(tmpdir()).filter((f) => f.startsWith("lens-")), before)
+})
+
+test("the usual mistakes in a script are explained", () => {
+  const says = (body: string, what: RegExp) => {
+    const script = join(dir, "mistake.ts")
+    writeFileSync(script, body)
+    const done = spawnSync(lens, ["film", script, "-o", join(dir, "never.mp4")], { encoding: "utf8", timeout: 60_000 })
+    assert.equal(done.status, 1)
+    assert.match(done.stderr, what)
+  }
+  says(`export default async ({ page }) => {\n  await page.goto("http://localhost:1/")\n}\n`, /mistake\.ts:2: page\.goto: /)
+  says(`export default async ({ page }) => {\n  await page.click("a"\n}\n`, /mistake\.ts:\d[\s\S]*SyntaxError/)
+  says(`export default async () => {}\n`, /didn't open a page/)
+})
+
+test("without a name for the clip, it is named after the script", () => {
+  writeFileSync(join(dir, "tour.ts"), `export default async ({ page }) => { await page.setContent("<button>Go</button>"); await page.getByRole("button").click() }\n`)
+  const done = spawnSync(lens, ["film", "tour.ts"], { encoding: "utf8", timeout: 60_000, cwd: dir })
+  assert.equal(done.status, 0, done.stderr)
+  assert.ok(readdirSync(dir).includes("tour.mp4"))
 })
