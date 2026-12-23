@@ -55,12 +55,16 @@ For an app that has no small layout, frame the desktop version for a phone inste
 
 | In the script | In the clip |
 |---|---|
-| `click`, `check`, `selectOption` | The pointer glides over and clicks, or a finger taps on a phone. If something else on the page changes, the camera shows that next |
+| `click`, `check` | The pointer glides over and clicks, or a finger taps on a phone. If something else on the page changes, the camera shows that next, even when the change is a chart or a color with no text in it |
+| `selectOption` | The menu opens, and the pointer picks from it |
 | `fill`, `pressSequentially`, `keyboard.type` | Text appears letter by letter, and the pointer gets out of the way |
 | `fill` on a range input | The pointer drags the handle to the value |
+| `press` with a modifier | The keys show as a caption, like `Ctrl + K`, unless you wrote one |
 | `hover` | The pointer rests there while the text is read |
 | `dragTo` | One shot shows both ends |
 | `mouse.wheel` | A smooth scroll |
+| Anything that opens a tab or popup | The picture cuts to the new tab, and back when it closes |
+| Any action in an iframe | The same as in the page |
 | Any action on something out of view | The page scrolls to it first |
 
 ## When something is wrong
@@ -86,6 +90,8 @@ The folder holds screenshots of everything the browser showed, so treat it like 
 
 ## What it can't film
 
-- New tabs and popups. The camera stays on the first page.
-- Changes inside an iframe, or with no text or controls in them, such as a canvas redrawing. They are in the picture, but the camera won't go to them by itself. Use `look`.
-- Native menus. The list a `<select>` opens belongs to the operating system, so only the new value shows.
+- Windows that belong to the browser or the system: `alert` and `confirm`, file pickers, permission questions. Playwright answers them without showing them.
+- Browsers other than Chromium.
+- Sound.
+
+A `<select>` opens its menu outside the page too, so Lens draws a plain one in its place while the pointer picks. The page never handles that menu's clicks, only the change your script asked for.

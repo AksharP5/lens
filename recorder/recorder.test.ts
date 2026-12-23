@@ -12,7 +12,7 @@ type Take = {
   durationMs: number
   pictures: number[]
   cues: { tMs: number; id: string; action: string; label?: string }[]
-  frames: { tMs: number; elements: { id: string; text?: string }[] }[]
+  frames: { tMs: number; elements: { id: string; x: number; y: number; text?: string }[] }[]
 }
 
 const lens = resolve("lens")
@@ -78,6 +78,51 @@ test("what happens off camera isn't in the film", () => {
   assert.ok(durationMs < 8000, `${durationMs} ms includes the wait`)
   const seen = new Set(Array.from({ length: 12 }, (_, i) => colorAt(keep, (durationMs - 1) * i / 11)))
   assert.deepEqual([...seen], ["red", "green"])
+})
+
+test("the camera follows a new tab, and comes back when it closes", () => {
+  const { keep, take, status, stderr } = film("tab", `<body style="margin:0;background:red;height:100vh"><a style="position:absolute" href="/two" target="_blank" rel="opener">Open</a>`, `
+    const two = '<body style="margin:0;background:lime;height:100vh"><button style="position:absolute" onclick="window.close()">Done</button>'
+    await page.context().route("**/*", (r) => r.fulfill({ contentType: "text/html", body: r.request().url().endsWith("/two") ? two : html }))
+    await page.goto("http://app.test/")
+    const popup = page.waitForEvent("popup")
+    await page.getByText("Open").click()
+    await (await popup).getByText("Done").click()`)
+  assert.equal(status, 0, stderr)
+  const [open, , done] = take().cues
+  assert.deepEqual([open?.id, done?.id], ["open", "tab-2/done"])
+  assert.equal(colorAt(keep, open!.tMs + 200), "red", "the click lands before the cut")
+  assert.equal(colorAt(keep, done!.tMs + 200), "green")
+  assert.equal(colorAt(keep, take().durationMs - 1), "red")
+})
+
+test("the camera sees inside an iframe, and finds a change that is only a drawing", () => {
+  const { take, status, stderr } = film("inside", `
+    <iframe style="position:absolute;left:300px;top:200px;width:300px;height:150px;border:0" srcdoc="<body style='margin:0'><button onclick='said.textContent = &quot;Paid in full&quot;'>Pay</button><p id=said style='margin-top:90px'></p>"></iframe>
+    <button onclick="document.querySelector('canvas').getContext('2d').fillRect(20, 20, 60, 60)">Draw</button>
+    <canvas width="200" height="100" style="position:absolute;left:400px;top:0"></canvas>`, `
+    await page.setContent(html)
+    await page.frameLocator("iframe").getByText("Pay").click()
+    await page.getByText("Draw").click()`)
+  assert.equal(status, 0, stderr)
+  const { cues, frames } = take()
+  const boxes = cues.map((c) => frames.findLast((f) => f.tMs <= c.tMs + 1)?.elements.find((e) => e.id === c.id))
+  const near = (i: number, x: number, y: number) => assert.ok(boxes[i] && Math.abs(boxes[i].x - x) < 8 && Math.abs(boxes[i].y - y) < 8, JSON.stringify(boxes[i]))
+  assert.deepEqual(cues.map((c) => c.action), ["click", "look", "click", "look"])
+  near(0, 300, 200)
+  near(1, 300, 312)
+  near(3, 420, 20)
+})
+
+test("picking from a select shows its menu, and leaves the page as it was", () => {
+  const { take, status, stderr } = film("select", `<select onchange="out.textContent = this.value + ' ' + document.querySelectorAll('lens-menu').length"><option>Any<option value="late">Late orders</select><p id="out"></p>`, `
+    await page.setContent(html)
+    await page.locator("select").selectOption("late")`)
+  assert.equal(status, 0, stderr)
+  const { cues, frames } = take()
+  assert.equal(cues.filter((c) => c.action === "click")[1]?.id, "late-orders")
+  assert.ok(frames.some((f) => f.elements.some((e) => e.id === "late-orders")))
+  assert.equal(frames.at(-1)?.elements.find((e) => e.id === "out")?.text, "late 0")
 })
 
 test("the phone version runs in a phone's window", () => {
