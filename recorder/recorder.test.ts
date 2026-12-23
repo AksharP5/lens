@@ -116,6 +116,47 @@ test("the camera sees inside an iframe, and finds a change that is only a drawin
   near(3, 420, 20)
 })
 
+test("a shortcut is filmed where it did something, not from far away first", () => {
+  const { take, status, stderr } = film("shortcut", `<body onkeydown="if (event.key === 'k') found.textContent = 'Search everything'"><p id="found" style="position:absolute;left:300px;top:200px;margin:0"></p>`, `
+    await page.setContent(html)
+    await page.keyboard.press("Control+k")`)
+  assert.equal(status, 0, stderr)
+  const { cues, frames } = take()
+  assert.deepEqual(cues.map((c) => c.label), ["Ctrl + K"])
+  const box = frames.findLast((f) => f.tMs <= cues[0]!.tMs + 1)?.elements.find((e) => e.id === cues[0]!.id)
+  assert.deepEqual([box?.x, box?.y], [300, 200])
+})
+
+test("the news when a panel closes isn't an icon that came with it", () => {
+  const { take, status, stderr } = film("panel", `<div id="panel" style="position:fixed;inset:0;background:#ccc"><button onclick="panel.remove(); icon.hidden = false">Save</button></div>
+    <button id="icon" hidden style="position:absolute;right:0;bottom:0;width:24px;height:24px"></button>`, `
+    await page.setContent(html)
+    await page.getByText("Save").click()`)
+  assert.equal(status, 0, stderr)
+  assert.deepEqual(take().cues.map((c) => c.id), ["save", "page"])
+})
+
+test("going to another page cuts to it, without the wait", () => {
+  const { keep, take, status, stderr } = film("goto", "", `
+    const color = (name) => '<body style="margin:0;background:' + name + ';height:100vh"><button style="position:absolute">Go</button>'
+    await page.route("**/*", async (r) => {
+      const next = r.request().url().endsWith("/two")
+      if (next) await new Promise((done) => setTimeout(done, 3000))
+      await r.fulfill({ contentType: "text/html", body: color(next ? "lime" : "red") })
+    })
+    await page.goto("http://app.test/")
+    await page.getByRole("button").click()
+    caption("Next door")
+    await page.goto("http://app.test/two")`)
+  assert.equal(status, 0, stderr)
+  const { durationMs, cues } = take()
+  assert.ok(durationMs < 7000, `${durationMs} ms includes the wait`)
+  const last = cues.at(-1)!
+  assert.deepEqual([last.id, last.label], ["page", "Next door"])
+  assert.equal(colorAt(keep, last.tMs - 60), "red")
+  assert.equal(colorAt(keep, last.tMs + 60), "green")
+})
+
 test("picking from a select shows its menu, and leaves the page as it was", () => {
   const { take, status, stderr } = film("select", `<select onchange="out.textContent = this.value + ' ' + document.querySelectorAll('lens-menu').length"><option>Any<option value="late">Late orders</select><p id="out"></p>`, `
     await page.setContent(html)

@@ -39,6 +39,8 @@ pub fn Format.of(w: u64, h: u64, fps: u64, captions: bool) -> Format {
 priv const ROOM: f64 = 0.86
 /// Pushing in past this shows less without reading better.
 priv const CLOSEST: f64 = 3.4
+/// Moving in by less than this isn't worth the move.
+priv const WORTH_IT: f64 = 1.2
 /// How much backdrop may show past the window's edge, as a fraction of the view.
 priv const PEEK: f64 = 0.06
 
@@ -59,6 +61,12 @@ priv fn Format.drop(f: Format, scene: Rect, k: f64) -> f64 {
 
 /// How close `cam` stands, where 1 fits the whole scene. Edit files use the same unit.
 pub fn Format.zoom(f: Format, scene: Rect, cam: Camera) -> f64 { f.scale(cam) / f.wide_scale(scene) }
+
+/// The view of all of `scene`.
+pub fn Format.wide(f: Format, scene: Rect) -> Camera {
+    let k = f.wide_scale(scene)
+    Camera { x: scene.w * 0.5, y: scene.h * 0.5 - f.drop(scene, k) * f.h.to_f64() / k, w: f.w.to_f64() / k }
+}
 
 /// The scale at which `b` fills its share of the safe area.
 priv fn Format.fit(f: Format, b: Rect) -> f64 {
@@ -95,15 +103,13 @@ priv fn settle(core0: f64, core1: f64, full0: f64, full1: f64, span: f64, a: f64
 /// stands back by that much, to take in more of what surrounds the target.
 pub fn Format.frame(f: Format, scene: Rect, full: Rect, core: Rect, size: f64, ease: f64, pin: Option<Pin>) -> Camera {
     let wide = f.wide_scale(scene)
-    if core == scene && pin is .None {
-        let h = f.h.to_f64() / wide
-        return Camera { x: scene.w * 0.5, y: scene.h * 0.5 - f.drop(scene, wide) * h, w: f.w.to_f64() / wide }
-    }
+    if core == scene && pin is .None { return f.wide(scene) }
     let k = f.reading_scale(size)
     // Prefer showing the whole target, if it still reads; crop to the core only when it wouldn't.
     let whole = f.fit(full)
     let limit = if whole >= k * 0.9 { whole } else { f.fit(core) }
     k = (k.min(limit) * ease).max(wide)
+    if k < wide * WORTH_IT && pin is .None { return f.wide(scene) }
     if pin is .Some(p) { if p.zoom is .Some(z) { k = z.max(0.2) * wide } }
     let w = f.w.to_f64() / k
     let h = f.h.to_f64() / k

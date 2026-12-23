@@ -63,6 +63,8 @@ For an app that has no small layout, frame the desktop version for a phone inste
 | `fill`, `pressSequentially`, `keyboard.type` | Text appears letter by letter, and the pointer gets out of the way |
 | `fill` on a range input | The pointer drags the handle to the value |
 | `press` with a modifier | The keys show as a caption, like `Ctrl + K`, unless you wrote one |
+| `keyboard.press` | The camera is already where the key will do something |
+| `goto`, `reload`, `goBack` after filming began | A cut to the new page, without the loading |
 | `hover` | The pointer rests there while the text is read |
 | `dragTo` | One shot shows both ends |
 | `mouse.wheel` | A smooth scroll |

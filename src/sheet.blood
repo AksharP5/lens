@@ -188,6 +188,14 @@ pub struct Page { pub sheet: Sheet, pub cells: Vec<Cell>, pub w: u64, pub h: u64
 /// What a click did shows this long after it.
 priv const RESULT_MS: f64 = 1000.0
 
+/// What `c` was done to, in the page's own words if it has any there.
+priv fn Take.called(t: Take, c: Cue) -> str {
+    if !(c.action is .Type) {
+        for e in t.at(t.index_at(c.t_ms)) { if e.id == c.id && !e.text.is_empty() { return "\"${e.text}\"" } }
+    }
+    t.names[c.id.to_u64()].clone()
+}
+
 /// When to look at each thing done in `t`, once its result shows and the camera is there, and what it was.
 priv fn results(t: Take, p: Plan) -> Vec<(f64, str)> {
     let done: Vec<u64> = []
@@ -201,9 +209,16 @@ priv fn results(t: Take, p: Plan) -> Vec<(f64, str)> {
         let c = t.cues.get_view(done[n]) ?? continue
         // Before the pointer sets off for the next one.
         let next = if n + 1 < done.len() { t.cues[done[n + 1]].t_ms.to_f64() - 100.0 } else { t.duration_ms.to_f64() - 20.0 }
-        let at = if c.action == .Type { next } else { next.min(c.t_ms.to_f64() + RESULT_MS) }
-        for s in p.shots { if at < s.arrive_ms && s.arrive_ms < next.min(at + 700.0) { at = s.arrive_ms } }
-        out.push((at, "${match c.action { .Click => "click", .Type => "type in", .Look => "look at" }} ${t.names[c.id.to_u64()]}"))
+        let done = c.t_ms.to_f64()
+        let at = next
+        if c.action == .Type {
+            // All of it is there once the camera moves on.
+            for s in p.shots { if s.arrive_ms <= done && s.leave_ms > done { at = at.min(s.leave_ms) } }
+        } else {
+            at = next.min(done + RESULT_MS)
+            for s in p.shots { if at < s.arrive_ms && s.arrive_ms < next.min(at + 700.0) { at = s.arrive_ms } }
+        }
+        out.push((at, "${match c.action { .Click => "click", .Type => "type in", .Look => "look at" }} ${t.called(c)}"))
     }
     out
 }

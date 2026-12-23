@@ -18,6 +18,9 @@ priv const MOVED: f64 = 72.0
 /// How close a popover opens to the thing that opened it.
 priv const NEARBY: f64 = 48.0
 
+/// How close to stand to something without words, as if it had type this big.
+priv const WORDLESS_SIZE: f64 = 16.0
+
 @derive(Copy)
 pub struct Beat {
     /// The target, or `None` for the whole scene.
@@ -127,6 +130,8 @@ priv fn core_of(t: Take, els: [Element], i: u64, f: Faces) -> (Rect, f64, u64) {
     for k in i + 1..els.len() {
         let c: view Element = els[k]
         if c.text.is_empty() || !e.rect.holds(c.rect, 2.0) { continue }
+        // The recorder says what size the words of a change are. Others belong to something behind it.
+        if e.size > 0.0 && c.size != e.size { continue }
         let s = c.type_size() * c.type_size() * c.text.len().to_f64().min(40.0)
         if s > score {
             score = s
@@ -135,7 +140,7 @@ priv fn core_of(t: Take, els: [Element], i: u64, f: Faces) -> (Rect, f64, u64) {
             chars = c.text.len()
         }
     }
-    let words = best ?? return (e.rect, size, 0)
+    let words = best ?? return (e.rect, if e.size > 0.0 { e.size } else { WORDLESS_SIZE }, 0)
     if e.rect.holds(t.scene(), 2.0) { return (words, size, chars) }
     // Keep from the leading edge, where the icon and number are, to the end of the words.
     (Rect { x: e.rect.x, y: e.rect.y, w: (words.right() + 16.0).min(e.rect.right()) - e.rect.x, h: e.rect.h }, size, chars)

@@ -169,9 +169,12 @@ test "a whole window leaves room for the caption" {
         c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, Pane { x: 0, y: 0, w: format.w, h: format.h }.caption_spot(), t.cues[0].t_ms.to_f64())
         let top = c.px.len()
         for i in 0..c.px.len() { if c.px[c.px.len() - 1 - i] != 0 { top = c.px.len() - 1 - i } }
-        let view = format.view(format.frame(scene, scene, scene, 0.0, 1.0, .None))
-        let floor = (scene.bottom() - view.y) / view.h * format.h.to_f64()
-        assert view.holds(scene, 0.0) && floor <= (top / format.w).to_f64()
+        // Looking at something as wide as the window is still a view of the whole window.
+        for part in [scene, Rect { h: scene.h * 0.06, ..scene }] {
+            let view = format.view(format.frame(scene, part, part, 12.0, 1.0, .None))
+            let floor = (scene.bottom() - view.y) / view.h * format.h.to_f64()
+            assert view.holds(scene, 0.0) && floor <= (top / format.w).to_f64()
+        }
     }
 }
 
