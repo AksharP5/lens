@@ -64,6 +64,21 @@ test("typing, its caption and what it changed are all in the take", () => {
   assert.equal(said.at(-1), "Hello Ada")
 })
 
+test("a caption can be in any script and have emoji", () => {
+  const { keep, status, stderr } = film("scripts", `<button>One</button><button>Two</button><button>Three</button>`, `
+    await page.setContent(html)
+    caption("Ship it 🚀 today 1️⃣")
+    await page.getByText("One").click()
+    caption("課題を Lens で探す")
+    await page.getByText("Two").click()
+    caption("ابحث عن Lens بسرعة")
+    await page.getByText("Three").click()`)
+  assert.equal(status, 0, stderr)
+  assert.equal(stderr, "")
+  const { drawings } = JSON.parse(readFileSync(join(keep, "take.json"), "utf8")) as { drawings: Record<string, string> }
+  assert.deepEqual(Object.keys(drawings), ["🚀", "1️⃣", "課題を", "で探す", "ابحث عن Lens بسرعة"])
+})
+
 test("what happens off camera isn't in the film", () => {
   const { keep, take, status, stderr } = film("cut", `<body style="margin:0;background:red;height:100vh"><button style="position:absolute">Go</button>`, `
     await page.setContent(html)

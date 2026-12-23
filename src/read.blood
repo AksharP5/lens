@@ -163,6 +163,14 @@ priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, F
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) { t.steps.push(read_step(mut p)?) }
         }
+        else if key == "drawings" && p.peek_kind()? is .Object {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(piece) {
+                let text = std.json.key_str(piece)?
+                if text.is_empty() { fail Fault { msg: "a drawing needs the text it stands for" } }
+                t.drawings.push(Drawing { text, file: p.read_str()?, image: image.Image { w: 0, h: 0, pixels: [] } })
+            }
+        }
         else if key == "frames" {
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) { read_snapshot(mut p, mut n, mut t, mut seen)? }
@@ -180,7 +188,7 @@ priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, F
 /// Reads a take. A failure names the frame or the element at fault.
 pub fn read_take(text: [u8]) -> Take fails { Fault } {
     let t = Take {
-        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [], touch: false, video: "", pictures: [], steps: [],
+        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [], touch: false, video: "", pictures: [], steps: [], drawings: [],
     }
     let n = Names { ids: Map.new(), list: [] }
     try { read_body(text, mut t, mut n)? } catch {
@@ -204,5 +212,6 @@ pub fn read_take(text: [u8]) -> Take fails { Fault } {
     t.cues.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
     t.cursor.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
     t.steps.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
+    t.drawings.sort_by({ a, b => std.Ord.cmp(b.text.len(), a.text.len()) })
     t
 }

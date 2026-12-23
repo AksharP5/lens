@@ -41,8 +41,16 @@ Lens reads these when they are there, and they make a better clip.
 ```
 
 - `action` is `click`, `type` or `look`. Lens draws a ripple for a click.
-- `label` becomes a caption.
+- `label` becomes a caption. Lens has letters for Latin, Greek and Cyrillic. For others, and for emoji, add `drawings`.
 - `holdMs` is how long the viewer needs. Without it, Lens estimates from the amount of text.
+
+`drawings` has pictures of the parts of captions that Lens has no letters for, as PNG files beside the take:
+
+```json
+"drawings": { "🚀": "rocket.png", "課題": "issue.png" }
+```
+
+Each has a clear background and is twice as tall as the type size, with the baseline 68% of the way down. Lens gives anything black in it the caption's own color. `lens film` makes these for you.
 
 `cursor` is where the pointer was. Lens draws the pointer from it, but doesn't aim the camera with it.
 

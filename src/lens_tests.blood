@@ -258,6 +258,22 @@ test "a long caption stays in the picture" {
     for y in 0..pane.h { assert c.px[y * pane.w] == 0 && c.px[y * pane.w + pane.w - 1] == 0 }
 }
 
+test "a caption draws what Lens has no letters for from the take" {
+    let look = Look.new(.Dark)
+    let t = example_take()
+    t.cues[0].label = "Ship it 🚀 now"
+    assert t.undrawable(look.faces, t.cues[0].label) == .Some("🚀")
+    t.drawings.push(Drawing { text: "🚀", file: "", image: image.Image { w: 1, h: 2, pixels: [255, 0, 0, 255, 0, 0, 0, 255] } })
+    assert t.undrawable(look.faces, t.cues[0].label) is .None
+    let pane = Pane { x: 0, y: 0, w: 960, h: 540 }
+    let c = Canvas.new(pane.w, pane.h)
+    c.caption(look, t, pane, pane.caption_spot(), t.cues[0].t_ms.to_f64())
+    let red: u64 = 0
+    for p in c.px { if p == packed(0xFF0000) { red += 1 } }
+    // An em wide and an em tall.
+    assert red > 300 && red < 500
+}
+
 test "a page of shots shows what every action did, before the next one" {
     let t = example_take()
     let look = Look.new(.Dark)

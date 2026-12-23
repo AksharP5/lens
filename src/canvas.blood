@@ -332,6 +332,42 @@ pub fn Canvas.outline(mut c: Canvas, quads: [Quad], bounds: Box4, k: f64, x: f64
     }
 }
 
+/// Draws `m` stretched over `b`. What is black in it takes `color`.
+pub fn Canvas.image(mut c: Canvas, m: image.Image, b: Box4, color: Ink) {
+    if m.w == 0 || m.h == 0 || b.x1 <= b.x0 || b.y1 <= b.y0 { return }
+    let (left, right) = reach(b.x0, b.x1, c.x0, c.x1)
+    let (top, bottom) = reach(b.y0, b.y1, c.y0, c.y1)
+    let (mw, mh) = (m.w.to_u64(), m.h.to_u64())
+    let (kx, ky) = (mw.to_f64() / (b.x1 - b.x0), mh.to_f64() / (b.y1 - b.y0))
+    let own = [(color.rgb >> 16 & 0xFF).to_f64(), (color.rgb >> 8 & 0xFF).to_f64(), (color.rgb & 0xFF).to_f64()]
+    for y in top..bottom {
+        let v = (y.to_f64() - b.y0) * ky
+        let (v0, v1) = reach(v, v + ky, 0, mh)
+        for x in left..right {
+            let u = (x.to_f64() - b.x0) * kx
+            let (u0, u1) = reach(u, u + kx, 0, mw)
+            let (red, green, blue, solid): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+            for j in v0..v1 {
+                let tall = overlap(j.to_f64(), v, v + ky)
+                for i in u0..u1 {
+                    let at = (j * mw + i) * 4
+                    if m.pixels[at + 3] == 0 { continue }
+                    let w = tall * overlap(i.to_f64(), u, u + kx) * m.pixels[at + 3].to_f64()
+                    let black = m.pixels[at] < 8 && m.pixels[at + 1] < 8 && m.pixels[at + 2] < 8
+                    red += w * if black { own[0] } else { m.pixels[at].to_f64() }
+                    green += w * if black { own[1] } else { m.pixels[at + 1].to_f64() }
+                    blue += w * if black { own[2] } else { m.pixels[at + 2].to_f64() }
+                    solid += w
+                }
+            }
+            if solid <= 0.0 { continue }
+            let rgb = (red / solid + 0.5).to_u32() << 16 | (green / solid + 0.5).to_u32() << 8 | (blue / solid + 0.5).to_u32()
+            let at = y * c.w + x
+            c.px[at] = over(c.px[at], packed(rgb), steps(solid / (255.0 * kx * ky) * color.a))
+        }
+    }
+}
+
 /// Mixes `top` over what `p` shows now, by `mix` from 0 to 1.
 pub fn Canvas.blend(mut c: Canvas, top: [u32], p: Patch, mix: f64) {
     let a = steps(mix)

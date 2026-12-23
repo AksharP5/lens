@@ -49,6 +49,10 @@ pub struct Cue {
     pub label: str
 }
 
+/// A piece of caption that Lens has no letters for, drawn by whoever made the take: two ems tall, its
+/// baseline 1.36 ems down, and black wherever it should take the caption's own color.
+pub struct Drawing { pub text: str, pub file: str, pub image: image.Image }
+
 @derive(Copy)
 pub struct Sample { pub t_ms: u64, pub at: Point }
 
@@ -70,6 +74,8 @@ pub struct Take {
     pub pictures: Vec<u64>
     /// Where the script began each thing it did, with everything on screen at rest.
     pub steps: Vec<Step>
+    /// The longest text first.
+    pub drawings: Vec<Drawing>
 }
 
 /// `name` says which step it is. The same script gives the same names, whatever it runs against.
