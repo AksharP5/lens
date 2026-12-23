@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Tern</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#ffffff, #131416); --side: light-dark(#f6f7f8, #0d0e10); --raise: light-dark(#ffffff, #1e2024);
+    --line: light-dark(#e6e8eb, #26282d); --text: light-dark(#17191c, #eeeff1); --soft: light-dark(#676d76, #8e939d);
+    --hover: light-dark(#f2f4f6, #1a1c20); --accent: #2f6fed; --todo: #8b919b; --doing: #e09a2b; --done: #2ea36a; --urgent: #df4b41;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { display: grid; grid-template-columns: 216px 1fr; height: 100vh; background: var(--page); color: var(--text); font: 14px/1.45 Inter, system-ui, sans-serif; }
+  button, input, textarea { font: inherit; color: inherit; background: none; border: 0; outline: 0; }
+  button { cursor: pointer; text-align: left; }
+  nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 10px; background: var(--side); border-right: 1px solid var(--line); }
+  nav b { padding: 4px 10px 14px; font-size: 15px; }
+  nav button { display: flex; justify-content: space-between; padding: 6px 10px; border-radius: 7px; color: var(--soft); }
+  nav button:hover, nav [aria-current] { background: var(--hover); color: var(--text); }
+  main { overflow: auto; }
+  header { position: sticky; top: 0; display: flex; align-items: center; gap: 12px; padding: 12px 24px; background: var(--page); border-bottom: 1px solid var(--line); }
+  header input { width: 320px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; }
+  input:focus, textarea:focus { border-color: var(--accent) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .primary { margin-left: auto; padding: 7px 14px; border-radius: 8px; background: var(--accent); color: white; font-weight: 550; }
+  .row { display: grid; grid-template-columns: 62px 22px 1fr auto auto; gap: 10px; align-items: center; width: 100%; padding: 11px 24px; border-bottom: 1px solid var(--line); }
+  .row:hover { background: var(--hover); }
+  .row small, .soft { color: var(--soft); font-size: 13px; }
+  .tag { padding: 2px 9px; border: 1px solid var(--line); border-radius: 99px; font-size: 12px; color: var(--soft); }
+  .dot { width: 14px; height: 14px; border: 2px solid var(--c); border-radius: 50%; }
+  .dot[data-s=Done] { background: var(--c); } .dot[data-s="In progress"] { background: linear-gradient(90deg, var(--c) 50%, transparent 50%); }
+  article { display: grid; grid-template-columns: 1fr 250px; gap: 44px; padding: 34px 40px; }
+  h1 { margin: 6px 0 14px; font-size: 24px; line-height: 1.25; letter-spacing: -.012em; }
+  h2 { margin: 34px 0 12px; font-size: 14px; }
+  .prop { display: grid; grid-template-columns: 76px 1fr; align-items: center; margin-bottom: 6px; }
+  .prop > button { display: flex; align-items: center; gap: 9px; padding: 6px 10px; border-radius: 7px; }
+  .prop > button:hover { background: var(--hover); }
+  [role=menu] { position: absolute; z-index: 5; width: 176px; padding: 5px; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 34px #0003; animation: pop .14s ease-out; }
+  [role=menu] button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px; border-radius: 6px; }
+  [role=menu] button:hover { background: var(--hover); }
+  @keyframes pop { from { opacity: 0; transform: translateY(-5px) } }
+  .note { padding: 11px 14px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 10px; animation: pop .2s ease-out; }
+  .note small { display: block; color: var(--soft); }
+  textarea { width: 100%; height: 76px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; resize: none; }
+  .send { float: right; margin-top: 8px; }
+  .empty { padding: 60px; text-align: center; color: var(--soft); }
+</style>
+<body>
+<nav></nav><main></main>
+<script>
+const COLORS = { Todo: "var(--todo)", "In progress": "var(--doing)", Done: "var(--done)" }
+const PRIORITY = ["Low", "Medium", "High", "Urgent"]
+const issues = [
+  [318, "Checkout total is wrong when a coupon and gift card are combined", "Todo", "Medium", "Billing", "Applying a gift card after a coupon takes the discount off twice. Three customers wrote in about it this week."],
+  [317, "Search forgets its filters when you go back", "In progress", "High", "Search", "Open a result, press back, and every filter is gone."],
+  [316, "Let people reorder saved views", "Todo", "Low", "Views", "Saved views are listed by age. People want to drag them."],
+  [314, "Export stalls at 99% on large workspaces", "In progress", "Urgent", "Export", "The last chunk waits for a lock that is never released."],
+  [311, "Keyboard focus is lost after closing a dialog", "Todo", "High", "Accessibility", "Focus should go back to the button that opened it."],
+  [309, "Weekly digest shows the wrong time zone", "Done", "Medium", "Email", "The digest used the server's zone."],
+  [306, "Coupon field accepts expired codes", "Todo", "High", "Billing", "Expired codes are only refused at the last step."],
+  [303, "Dragging an attachment twice uploads it twice", "Done", "Low", "Uploads", "The drop handler was bound on every render."],
+  [298, "Avatars flicker while the list loads", "Todo", "Low", "Views", "The placeholder and the picture swap more than once."],
+  [295, "Slow first load on the billing page", "In progress", "Medium", "Billing", "Invoices load one at a time."],
+].map(([id, title, status, priority, area, text]) => ({ id, title, status, priority, area, text, notes: [["Priya", "Reproduced on a clean account."]] }))
+
+let open, view = "All issues", query = ""
+const $ = (s) => document.querySelector(s)
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
+const dot = (s) => { const d = el("span", { className: "dot" }); d.dataset.s = s; d.style.setProperty("--c", COLORS[s]); return d }
+const VIEWS = { "All issues": () => true, Active: (i) => i.status !== "Done", Billing: (i) => i.area === "Billing", Done: (i) => i.status === "Done" }
+
+function nav() {
+  $("nav").replaceChildren(el("b", { textContent: "Tern" }), ...Object.entries(VIEWS).map(([name, has]) => {
+    const b = el("button", { onclick: () => { view = name; open = undefined; draw() } }, name, el("span", { textContent: issues.filter(has).length }))
+    if (name === view && !open) b.setAttribute("aria-current", "page")
+    return b
+  }))
+}
+function rows() {
+  const q = query.toLowerCase()
+  const list = issues.filter(VIEWS[view]).filter((i) => `${i.title} ${i.area}`.toLowerCase().includes(q))
+  $("#rows").replaceChildren(...list.map((i) => {
+    const row = el("button", { className: "row", onclick: () => { open = i; draw() } }, el("small", { textContent: `TRN-${i.id}` }), dot(i.status), i.title, el("span", { className: "tag", textContent: i.area }), el("small", { textContent: i.priority }))
+    row.setAttribute("aria-label", `Issue ${i.id}`)
+    return row
+  }), ...(list.length ? [] : [el("p", { className: "empty", textContent: "No issues match." })]))
+}
+function menu(at, choices, pick) {
+  $("[role=menu]")?.remove()
+  const box = el("div", {}, ...choices.map((c) => { const b = el("button", { onclick: () => { m.remove(); pick(c) } }, ...(COLORS[c] ? [dot(c)] : []), c); b.setAttribute("role", "menuitem"); return b }))
+  const m = box, r = at.getBoundingClientRect()
+  box.setAttribute("role", "menu")
+  box.style.left = `${r.left}px`; box.style.top = `${r.bottom + 5}px`
+  document.body.append(box)
+}
+function prop(name, value, choices, set) {
+  const b = el("button", { onclick: () => menu(b, choices, (c) => { set(c); draw() }) }, ...(COLORS[value] ? [dot(value)] : []), value)
+  b.setAttribute("aria-label", name)
+  return el("div", { className: "prop" }, el("span", { className: "soft", textContent: name }), b)
+}
+function draw() {
+  nav()
+  if (!open) {
+    $("main").replaceChildren(el("header", {}, el("input", { placeholder: "Search issues", value: query, oninput: (e) => { query = e.target.value; rows() } }), el("button", { className: "primary", textContent: "New issue" })), el("div", { id: "rows" }))
+    return rows()
+  }
+  const i = open
+  const text = el("textarea", { placeholder: "Leave a comment" })
+  $("main").replaceChildren(el("header", {}, el("button", { textContent: "← Back", onclick: () => { open = undefined; draw() } })), el("article", {},
+    el("div", {}, el("small", { className: "soft", textContent: `TRN-${i.id}` }), el("h1", { textContent: i.title }), el("p", { textContent: i.text }), el("h2", { textContent: "Comments" }),
+      ...i.notes.map(([who, what]) => el("div", { className: "note" }, el("small", { textContent: who }), what)), text,
+      el("button", { className: "primary send", textContent: "Comment", onclick: () => { if (text.value) { i.notes.push(["You", text.value]); draw() } } })),
+    el("div", {}, prop("Status", i.status, Object.keys(COLORS), (s) => { i.status = s }), prop("Priority", i.priority, PRIORITY, (p) => { i.priority = p }), prop("Area", i.area, ["Billing", "Search", "Export"], (a) => { i.area = a }))))
+}
+addEventListener("pointerdown", (e) => { if (!e.target.closest("[role=menu]")) $("[role=menu]")?.remove() })
+draw()
+</script>

@@ -277,13 +277,14 @@ priv fn edge(mut area: [f32], w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32
 ///
 /// `bounds` is the outline's box in its own units.
 pub fn Canvas.outline(mut c: Canvas, quads: [Quad], bounds: Box4, k: f64, x: f64, y: f64, color: Ink) {
-    let left = (x + bounds.x0 * k).floor()
-    let top = (y + bounds.y0 * k).floor()
+    // A pixel of margin, because rounding can put a point just outside its bounds.
+    let left = (x + bounds.x0 * k).floor() - 1.0
+    let top = (y + bounds.y0 * k).floor() - 1.0
     let right = (x + bounds.x1 * k).ceil()
     let bottom = (y + bounds.y1 * k).ceil()
     if right <= c.x0.to_f64() || bottom <= c.y0.to_f64() || left >= c.x1.to_f64() || top >= c.y1.to_f64() { return }
     let w = (right - left).to_u64() + 3
-    let h = (bottom - top).to_u64() + 1
+    let h = (bottom - top).to_u64() + 2
     if c.area.len() < w * h { c.area = Vec.filled(w * h * 2, 0.0) }
     let ox = (x - left).to_f32()
     let oy = (y - top).to_f32()

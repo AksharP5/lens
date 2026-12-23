@@ -33,7 +33,7 @@ priv fn target_at(t: Take, f: Faces, id: u32, ms: f64) -> Option<(Rect, f64)> {
     let els = t.at(t.index_at(ms.max(0.0).to_u64()))
     for i in 0..els.len() {
         if els[i].id == id {
-            let (core, size, _) = core_of(els, i, f)
+            let (core, size, _) = core_of(t, els, i, f)
             return .Some((core, size))
         }
     }

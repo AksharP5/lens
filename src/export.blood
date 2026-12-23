@@ -16,6 +16,9 @@ priv fn codec(path: str) -> Vec<str> fails { Fault } {
     fail Fault { msg: "$path: Lens writes .mp4, .mov, .webm, .webp and .gif, or raw video to -" }
 }
 
+/// Fails now rather than after a recording, if `path` isn't something Lens can write.
+pub fn check_output(path: str) fails { Fault } { let _ = codec(path)? }
+
 priv fn encoder(r: Reel, path: str) -> std.sys.PipeChild needs { std.sys.Process } fails { Fault } {
     let options = codec(path)?
     let cmd = std.sys.command("ffmpeg")
@@ -52,7 +55,7 @@ pub fn export(r: Reel, video: Option<str>, path: str) needs { std.sys.Process, s
     let unread = false
     // When ffmpeg stops early, what it said explains more than the broken pipe does.
     let broke = if video is .Some(from) {
-        let film = open_film(from, size, r.fps, 0.0) catch { e => {
+        let film = open_film(from, size, r.pace(0)) catch { e => {
             child.abort()
             fail e
         } }
@@ -81,7 +84,7 @@ pub fn still_png(r: Reel, video: Option<str>, ms: f64) -> Vec<u8> needs { std.sy
     let i = std.num.min((ms * r.fps.to_f64() / 1000.0).round().to_u64(), r.count() - 1)
     let plate = Plate.none()
     if video is .Some(path) {
-        let film = open_film(path, film_size(path)?, r.fps, frame_ms(i, r.fps))?
+        let film = open_film(path, film_size(path)?, r.pace(i))?
         let read = film.next(mut plate)
         film.close()
         if !read { fail Fault { msg: "$path has no picture at ${ms.round()} ms" } }

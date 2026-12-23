@@ -1,0 +1,41 @@
+/// Recording: running a Playwright script against a real app, to get a take and its footage.
+///
+/// The recorder is TypeScript, because the script it runs is. Lens carries it, and runs it with the
+/// project's own Node and Playwright.
+namespace lens
+
+const TAKE_FILE: str = "take.json"
+const RECORDER_FILE: str = "recorder.ts"
+
+/// What to record, and with what.
+pub struct Shoot { pub script: str, pub url: Option<str>, pub w: u64, pub h: u64, pub browser: Option<str> }
+
+priv fn Shoot.options(s: Shoot, dir: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"width\":${s.w},\"height\":${s.h}")
+    let texts: [(str, Option<str>); 4] = [("script", .Some(s.script.clone())), ("out", .Some(dir.clone())), ("url", s.url.clone()), ("browser", s.browser.clone())]
+    for (name, value) in texts {
+        if value is .Some(text) {
+            out.push_str(",\"$name\":")
+            push_json_str(mut out, text)
+        }
+    }
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Runs the script and leaves a take and its footage in `dir`, which must exist. Answers the take's path.
+pub fn record(s: Shoot, dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Fault, std.sys.IoError } {
+    let recorder = std.path.join(dir, RECORDER_FILE)
+    std.sys.Fs.write_atomic(recorder, std.bytes.of_str(RECORDER).view_of())?
+    let cmd = std.sys.command("node")
+    for a in ["--disable-warning=ExperimentalWarning", recorder.clone(), s.options(dir)] { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(cmd, options) catch {
+        e => fail Fault { msg: if e.kind is .NotFound { "node isn't on your PATH, and Lens needs 22.18 or newer to run ${s.script}" } else { "couldn't start node: ${e.kind.message()}" } },
+    }
+    let done = child.wait()?
+    std.sys.Fs.remove(recorder)?
+    if !(done is .Code { code: 0 }) { fail Fault { msg: "${s.script} didn't finish, so there is nothing to film" } }
+    std.path.join(dir, TAKE_FILE)
+}

@@ -128,15 +128,15 @@ test "no shot around a hand-made one is too short to see" {
     }
 }
 
-fn reel(move t: Take, w: u64, h: u64, filmed: bool) -> Reel {
+fn reel(move t: Take, w: u64, h: u64, footage: Footage) -> Reel {
     let look = Look.new(.Dark)
     let format = Format.of(w, h, 30, true)
     let track = plan(t, look.faces, format, .Fly, []).track(t)
-    Reel { look: move look, take: move t, feeds: [Feed { pane: Pane { x: 0, y: 0, w, h }, track: move track, captions: !filmed }], w, h, fps: 30, sheet: .None, filmed }
+    Reel { look: move look, take: move t, feeds: [Feed { pane: Pane { x: 0, y: 0, w, h }, track: move track, captions: footage == .Drawn }], w, h, fps: 30, sheet: .None, footage }
 }
 
 test "a frame built on the last one is the same as one drawn from scratch" {
-    let r = reel(example_take(), 480, 270, false)
+    let r = reel(example_take(), 480, 270, .Drawn)
     let running = Worker.new(r)
     for i in 60..r.count() {
         r.frame(mut running, Plate.none(), i)
@@ -180,4 +180,18 @@ test "filming a recording shows what drawing the scene shows" {
     for i in 0..drawn.px.len() { off += (((drawn.px[i] >> 8) & 255).to_i64() - ((filmed.px[i] >> 8) & 255).to_i64()).abs().to_u64() }
     let mean = off.to_f64() / drawn.px.len().to_f64()
     assert mean < 1.5
+}
+
+test "a shape can sit anywhere, down to rounding" {
+    let c = Canvas.new(240, 120)
+    let look = Look.new(.Dark)
+    let t = example_take()
+    // Pointers crossing a page land on every fraction of a pixel, at any zoom.
+    let ms: f64 = 0.0
+    for i in 0..6000 {
+        let cam = Camera { x: 400.0 + (i % 700).to_f64() * 0.937, y: 300.0 + (i % 311).to_f64() * 0.771, w: 180.0 + (i % 97).to_f64() * 11.3 }
+        ms = (ms + 7.3) % t.duration_ms.to_f64()
+        let at = t.pointer(ms) ?? continue
+        c.pointer(look, eye(Camera { x: at.x, y: at.y, ..cam }, Pane { x: 0, y: 0, w: 240, h: 120 }), t, ms)
+    }
 }

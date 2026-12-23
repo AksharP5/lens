@@ -23,17 +23,37 @@ struct Framing {
 struct Styling {
     @cli.Command(help: "Draw the scene in light colors")
     light: bool
-    @cli.Command(value_name: "FILE", help: "Film this screen recording of the take instead of drawing it")
+    @cli.Command(value_name: "FILE", help: "Film this screen recording of the take, pointer and all, instead of drawing it")
     video: Option<str>
 }
 
 @derive(cli.Command)
 @cli.Command(
     about: "A camera director for software demos.",
-    after_help: "Start with:\n  lens example -o take.json\n  lens render take.json -o demo.mp4\n  lens render take.json -o phone.mp4 --portrait",
+    after_help: "Start with:\n  lens film demo.ts --url http://localhost:3000 -o demo.mp4 --phone phone.mp4",
 )
 enum Lens {
-    @cli.Command(help: "Film a take")
+    @cli.Command(help: "Run a Playwright script against your app and film it")
+    Film {
+        @cli.Command(positional: true, value_name: "SCRIPT", help: "A .ts or .js file whose default export takes { page }")
+        script: str,
+        @cli.Command(short: "o", value_name: "FILE", help: "Where to write: .mp4, .mov, .webm, .webp or .gif")
+        output: Option<str>,
+        @cli.Command(value_name: "FILE", help: "Film it again for a phone, 1080x1920, into this file")
+        phone: Option<str>,
+        @cli.Command(value_name: "URL", help: "Open this page first, and resolve the script's paths from it")
+        url: Option<str>,
+        @cli.Command(default: "1280x800", value_name: "WxH", help: "The size of the browser window")
+        window: str,
+        @cli.Command(value_name: "DIR", help: "Keep the recording here, to film again with lens render DIR/take.json")
+        keep: Option<str>,
+        @cli.Command(value_name: "FILE", help: "The browser to use [default: Playwright's Chromium, or one on your PATH]")
+        browser: Option<str>,
+        framing: Framing,
+        @cli.Command(help: "Put the window on a light background")
+        light: bool,
+    },
+    @cli.Command(help: "Film a take you already have")
     Render {
         @cli.Command(positional: true, value_name: "TAKE", help: "The take, as JSON; - reads standard input")
         take: str,
@@ -118,7 +138,13 @@ fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.St
 
 fn open_take(path: str) -> Take needs { std.sys.Fs, std.sys.Stdio } fails { Fault, std.sys.IoError } {
     let text = read_all(path)?
-    read_take(text) catch { Fault { msg } => fail Fault { msg: "${if path == "-" { "standard input" } else { path }}: $msg" } }
+    let t = read_take(text) catch { Fault { msg } => fail Fault { msg: "${if path == "-" { "standard input" } else { path }}: $msg" } }
+    // Its footage lies beside it, wherever Lens was started from.
+    if !t.video.is_empty() {
+        let dir = std.path.parent(path) catch { std.NotFound => "" }
+        t.video = std.path.join(if dir.is_empty() { "." } else { dir }, t.video)
+    }
+    t
 }
 
 fn open_edits(path: Option<str>, t: Take) -> Vec<Edit> needs { std.sys.Fs, std.sys.Stdio } fails { Fault, std.sys.IoError } {
@@ -133,17 +159,20 @@ fn checked_fps(fps: u64) -> u64 fails { Fault } {
     fps
 }
 
+/// A `WxH` option.
+fn size_of(name: str, text: str) -> (u64, u64) fails { Fault } {
+    let bad = Fault { msg: "$name takes an even width and height from 64 to 8192, like 1920x1080" }
+    let parts = text.lower().split("x")
+    if parts.len() != 2 { fail move bad }
+    let w = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    let h = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if w < 64 || h < 64 || w > 8192 || h > 8192 || w % 2 == 1 || h % 2 == 1 { fail move bad }
+    (w, h)
+}
+
 fn Framing.format(f: Framing, t: Take) -> Format fails { Fault } {
-    let (w, h): (u64, u64) = if f.portrait { (1080, 1920) } else { (1920, 1080) }
-    if f.size is .Some(text) {
-        let bad = Fault { msg: "--size takes an even width and height from 64 to 8192, like 1920x1080" }
-        let parts = text.lower().split("x")
-        if parts.len() != 2 { fail move bad }
-        w = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
-        h = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
-        if w < 64 || h < 64 || w > 8192 || h > 8192 || w % 2 == 1 || h % 2 == 1 { fail move bad }
-        if f.portrait && w > h { fail Fault { msg: "--portrait and --size $text disagree" } }
-    }
+    let (w, h): (u64, u64) = if f.size is .Some(text) { size_of("--size", text)? } else if f.portrait { (1080, 1920) } else { (1920, 1080) }
+    if f.portrait && w > h { fail Fault { msg: "--portrait and --size ${w}x$h disagree" } }
     Format.of(w, h, checked_fps(f.fps)?, !f.no_captions && t.has_captions())
 }
 
@@ -188,29 +217,87 @@ fn score_table(t: Take, look: Look, format: Format, how: Motion, edits: [Edit]) 
 fn single(move t: Take, styling: Styling, f: Framing, edits: [Edit]) -> Reel fails { Fault } {
     let look = styling.look()
     let format = f.format(t)?
+    let footage = styling.footage(t)
     let track = plan(t, look.faces, format, how(f.reduced_motion), edits).track(t)
     let feed = Feed { pane: Pane { x: 0, y: 0, w: format.w, h: format.h }, track: move track, captions: !f.no_captions }
-    Reel { look: move look, take: move t, feeds: [move feed], w: format.w, h: format.h, fps: format.fps, sheet: .None, filmed: styling.video.is_some() }
+    Reel { look: move look, take: move t, feeds: [move feed], w: format.w, h: format.h, fps: format.fps, sheet: .None, footage }
 }
 
 fn on_sheet(move t: Take, move look: Look, move sheet: Sheet, move feeds: Vec<Feed>, o: SheetOptions) -> Reel {
-    Reel { look, take: t, feeds, w: SHEET_W, h: SHEET_H, fps: o.fps, sheet: .Some(sheet), filmed: o.styling.video.is_some() }
+    let footage = o.styling.footage(t)
+    Reel { look, take: t, feeds, w: SHEET_W, h: SHEET_H, fps: o.fps, sheet: .Some(sheet), footage }
+}
+
+fn Styling.footage(s: Styling, t: Take) -> Footage { if s.video.is_some() { .Whole } else if t.video.is_empty() { .Drawn } else { .Bare } }
+
+/// The recording to film, if there is one.
+fn Styling.source(s: Styling, t: Take) -> Option<str> {
+    if s.video is .Some(path) { return .Some(path.clone()) }
+    if t.video.is_empty() { .None } else { .Some(t.video.clone()) }
 }
 
 fn Styling.look(s: Styling) -> Look { Look.new(if s.light { .Light } else { .Dark }) }
 
-fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError, image.Error } {
+fn render(move t: Take, styling: Styling, framing: Framing, edits: [Edit], output: str) needs { std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let video = styling.source(t)
+    export(single(move t, styling, framing, edits)?, video, output)?
+}
+
+/// A new folder for a recording nobody asked to keep.
+fn scratch() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.path.join(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp", "lens-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    dir
+}
+
+/// Films a recorded take into each file asked for.
+fn develop(path: str, output: Option<str>, phone: Option<str>, framing: Framing, light: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let styling = Styling { light, video: .None }
+    if output is .Some(file) {
+        let t = open_take(path)?
+        let edits = open_edits(framing.edits, t)?
+        render(move t, styling, framing, edits, file)?
+        say("$file\n")?
+    }
+    if phone is .Some(file) {
+        let t = open_take(path)?
+        let edits = open_edits(framing.edits, t)?
+        render(move t, styling, Framing { size: .None, portrait: true, ..framing.clone() }, edits, file)?
+        say("$file\n")?
+    }
+}
+
+fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Fault, std.sys.IoError, image.Error } {
     match command {
+        .Film { script, output, phone, url, window, keep, browser, framing, light } => {
+            if output.is_none() && phone.is_none() && keep.is_none() { fail Fault { msg: "say where to write the film, like -o demo.mp4" } }
+            if output is .Some(name) { check_output(name)? }
+            if phone is .Some(name) { check_output(name)? }
+            checked_fps(framing.fps)?
+            let (w, h) = size_of("--window", window)?
+            if keep is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+            let dir = keep ?? scratch()?
+            let wrong: Option<Fault> = .None
+            try {
+                develop(record(Shoot { script: script.clone(), url: url.clone(), w, h, browser: browser.clone() }, dir)?, output, phone, framing, light)?
+            } catch {
+                Fault { msg } => { wrong = .Some(Fault { msg }) }
+                std.sys.IoError { kind, path } => { wrong = .Some(Fault { msg: "$path: ${kind.message()}" }) }
+            }
+            if keep.is_none() { std.sys.Fs.remove_tree(dir)? }
+            if wrong is .Some(f) { fail f }
+        },
         .Render { take, output, framing, styling } => {
             let t = open_take(take)?
             let edits = open_edits(framing.edits, t)?
-            export(single(move t, styling, framing, edits)?, styling.video, output)?
+            render(move t, styling, framing, edits, output)?
         },
         .Still { take, at, output, framing, styling } => {
             let t = open_take(take)?
             let edits = open_edits(framing.edits, t)?
             if !(at >= 0.0 && at <= t.duration_ms.to_f64()) { fail Fault { msg: "--at takes 0 to ${t.duration_ms} for this take" } }
-            write_all(output, still_png(single(move t, styling, framing, edits)?, styling.video, at)?)?
+            let video = styling.source(t)
+            write_all(output, still_png(single(move t, styling, framing, edits)?, video, at)?)?
         },
         .Plan { take, output, framing } => {
             let t = open_take(take)?
@@ -228,14 +315,16 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.ta
             let edits = open_edits(sheet.edits, t)?
             let look = sheet.styling.look()
             let (made, feeds) = versus(t, look, checked_fps(sheet.fps)?, portrait, how(sheet.reduced_motion), edits)
-            export(on_sheet(move t, move look, move made, move feeds, sheet), sheet.styling.video, output)?
+            let video = sheet.styling.source(t)
+            export(on_sheet(move t, move look, move made, move feeds, sheet), video, output)?
         },
         .Recompose { take, output, sheet } => {
             let t = open_take(take)?
             let edits = open_edits(sheet.edits, t)?
             let look = sheet.styling.look()
             let (made, feeds) = recompose(t, look, checked_fps(sheet.fps)?, how(sheet.reduced_motion), edits)
-            export(on_sheet(move t, move look, move made, move feeds, sheet), sheet.styling.video, output)?
+            let video = sheet.styling.source(t)
+            export(on_sheet(move t, move look, move made, move feeds, sheet), video, output)?
         },
         .Example { output } => write_all(output, write_take(example_take()).into_vec())?,
     }
