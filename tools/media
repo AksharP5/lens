@@ -9,7 +9,10 @@ trap 'rm -rf "$tmp"' EXIT
 ./lens film examples/tracker/demo.ts --keep "$tmp/tracker"
 ./lens recompose "$tmp/tracker/take.json" -o assets/demo.mp4
 ./lens compare examples/take.json --portrait -o "$tmp/compare.mp4"
+app="file://$PWD/examples/tracker/index.html"
+./lens film examples/tracker/status.ts --before "$app?v=1" --url "$app" -o "$tmp/diff.mp4"
 
 webp() { ffmpeg -v error -y -i "$1" -vf "fps=30,scale=1200:-2:flags=lanczos" -c:v libwebp_anim -quality 72 -loop 0 "$2"; }
 webp assets/demo.mp4 assets/demo.webp
 webp "$tmp/compare.mp4" assets/compare.webp
+webp "$tmp/diff.mp4" assets/diff.webp

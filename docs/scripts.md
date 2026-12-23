@@ -20,6 +20,7 @@ You don't need waits, zooms or pointer moves. Lens glides the pointer to each ta
 - `caption(text)` shows `text` with the next thing the script does.
 - `look(locator)` points the camera at something without touching it. `look(locator, { holdMs: 3000 })` stays for three seconds.
 - `phone` is `true` when `--phone` runs the script again in a phone's window.
+- `before` is `true` when [`--before`](pull-requests.md) runs the script on the older version of your app.
 - `offCamera(async () => { ... })` does its work at full speed and cuts it out of the clip. Use it to sign in or fill in test data halfway through.
 
 Filming starts at the first action, so loading the page is never in the clip.

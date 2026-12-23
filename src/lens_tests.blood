@@ -132,17 +132,17 @@ fn reel(move t: Take, w: u64, h: u64, footage: Footage) -> Reel {
     let look = Look.new(.Dark)
     let format = Format.of(w, h, 30, true)
     let track = plan(t, look.faces, format, .Fly, []).track(t)
-    Reel { look: move look, take: move t, feeds: [Feed { pane: Pane { x: 0, y: 0, w, h }, track: move track, captions: footage == .Drawn }], w, h, fps: 30, sheet: .None, footage }
+    Reel { look: move look, takes: [move t], feeds: [Feed { pane: Pane { x: 0, y: 0, w, h }, track: move track, captions: footage == .Drawn, take: 0 }], w, h, fps: 30, sheet: .None, footage }
 }
 
 test "a frame built on the last one is the same as one drawn from scratch" {
     let r = reel(example_take(), 480, 270, .Drawn)
     let running = Worker.new(r)
     for i in 60..r.count() {
-        r.frame(mut running, Plate.none(), i)
+        r.frame(mut running, [Roll.new(1)], 0, i)
         if i % 23 != 0 { continue }
         let fresh = Worker.new(r)
-        r.frame(mut fresh, Plate.none(), i)
+        r.frame(mut fresh, [Roll.new(1)], 0, i)
         assert running.out == fresh.out
     }
 }
@@ -152,7 +152,7 @@ test "captions stay out of the safe area" {
     let t = example_take()
     for format in [Format.of(960, 540, 30, true), Format.of(540, 960, 30, true)] {
         let c = Canvas.new(format.w, format.h)
-        c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, t.cues[0].t_ms.to_f64())
+        c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, Pane { x: 0, y: 0, w: format.w, h: format.h }.caption_spot(), t.cues[0].t_ms.to_f64())
         let first: Option<u64> = .None
         for i in 0..c.px.len() { if c.px[i] != 0 && first is .None { first = .Some(i / format.w) } }
         let top = first ?? 0
@@ -166,7 +166,7 @@ test "a whole window leaves room for the caption" {
     let phone = Rect { x: 0.0, y: 0.0, w: 390.0, h: 620.0 }
     for (format, scene) in [(Format.of(960, 540, 30, true), t.scene()), (Format.of(540, 960, 30, true), t.scene()), (Format.of(540, 960, 30, true), phone)] {
         let c = Canvas.new(format.w, format.h)
-        c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, t.cues[0].t_ms.to_f64())
+        c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, Pane { x: 0, y: 0, w: format.w, h: format.h }.caption_spot(), t.cues[0].t_ms.to_f64())
         let top = c.px.len()
         for i in 0..c.px.len() { if c.px[c.px.len() - 1 - i] != 0 { top = c.px.len() - 1 - i } }
         let view = format.view(format.frame(scene, scene, scene, 0.0, 1.0, .None))
@@ -218,4 +218,39 @@ test "a shape can sit anywhere, down to rounding" {
         let at = t.pointer(ms) ?? continue
         c.pointer(look, eye(Camera { x: at.x, y: at.y, ..cam }, Pane { x: 0, y: 0, w: 240, h: 120 }), t, ms)
     }
+}
+
+/// A take with steps `names` at `times`, a picture and a pointer sample at each, and a click after the last.
+fn stepped(names: [str], times: [u64], end: u64) -> Take fails { Fault } {
+    let t = take_of(AGREED)?
+    t.pictures.push(0)
+    for i in 0..names.len() {
+        t.steps.push(Step { t_ms: times[i], name: names[i].clone() })
+        t.pictures.push(times[i] + 10)
+        t.cursor.push(Sample { t_ms: times[i], at: Point { x: i.to_f64(), y: 0.0 } })
+    }
+    t.duration_ms = end
+    t
+}
+
+test "two versions wait for each other at every step they share" {
+    let old = stepped(["open", "save"], [100, 900], 2000)?
+    let new = stepped(["open", "pick a color", "save"], [300, 500, 2500], 3000)?
+    align(mut old, mut new)
+    assert old.steps[0].t_ms == 300 && new.steps[0].t_ms == 300
+    assert old.steps[1].t_ms == 2500 && new.steps[2].t_ms == 2500
+    assert old.duration_ms == new.duration_ms
+    // What each shows moves with its steps, and the pointer waits where it was.
+    assert old.pictures == [0, 310, 2510]
+    assert (old.cursor_at(2400.0) ?? Point { x: 9.0, y: 9.0 }).x == 0.0
+}
+
+test "a long caption stays in the picture" {
+    let look = Look.new(.Dark)
+    let t = example_take()
+    t.cues[0].label = "This caption goes on for longer than a phone held upright is wide, as people's captions do"
+    let pane = Pane { x: 0, y: 0, w: 540, h: 960 }
+    let c = Canvas.new(pane.w, pane.h)
+    c.caption(look, t, pane, pane.caption_spot(), t.cues[0].t_ms.to_f64())
+    for y in 0..pane.h { assert c.px[y * pane.w] == 0 && c.px[y * pane.w + pane.w - 1] == 0 }
 }

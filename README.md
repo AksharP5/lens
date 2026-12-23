@@ -6,7 +6,7 @@
 
 **A camera director for software demos.**
 
-[Get started](#get-started) · [Demo scripts](docs/scripts.md) · [Hand-made shots](docs/edits.md) · [How it works](docs/how-it-works.md)
+[Get started](#get-started) · [Demo scripts](docs/scripts.md) · [Pull requests](docs/pull-requests.md) · [Hand-made shots](docs/edits.md) · [How it works](docs/how-it-works.md)
 
 <img src="assets/demo.webp" width="100%" alt="An issue tracker filmed in landscape and portrait at the same time. A small map shows where each camera is pointing.">
 
@@ -59,11 +59,22 @@ lens film demo.js -o demo.mp4
 
 [Demo scripts](docs/scripts.md) covers logins, sliders, dragging, setup off camera and what can't be filmed. [examples/tracker](examples/tracker/demo.ts) is the script behind the clip above.
 
+## Show a change in a pull request
+
+<img src="assets/diff.webp" width="100%" alt="The same clicks in two versions of an app, side by side. After the change, the status menu has colors, and picking one leaves a note.">
+
+```sh
+lens film status.ts --before https://app.example.com --url http://localhost:3000 -o status.mp4
+```
+
+One script, two versions of the app. Lens films both and keeps them in step, so whichever is faster waits for the other. [Clips for pull requests](docs/pull-requests.md) covers new features, and versions that can't run at the same time.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `lens film` | Runs a script against your app and films it as `.mp4`, `.mov`, `.webm`, `.webp` or `.gif` |
+| `lens diff` | Films two recordings of one script side by side, before a change and after it |
 | `lens render` | Films a recording you already have. `-o -` writes raw video |
 | `lens still` | Saves one frame as a PNG |
 | `lens plan` | Prints the shot list. `-o track.json` writes the camera for every frame, for another renderer |
@@ -125,7 +136,7 @@ Run `./tools/bench` and `blood bench` to measure your machine.
 - `lens film` films web pages in Chromium. It can't show `alert` boxes, file pickers or other windows that aren't part of a page. [The full list](docs/scripts.md#what-it-cant-film).
 - Two recordings of the same script differ by a few milliseconds, as your app does. Rendering one recording twice gives the same frames.
 - A page that repaints all the time at a large window size records at about 40 frames a second, not 60.
-- One wide shot is the only way it shows two distant things at once. It never splits the screen.
+- One wide shot is the only way it shows two distant things in one page at once. It doesn't split the page.
 - Captions are set in Inter, in Latin-1 characters. Other scripts and emoji show as question marks. Your app's own text isn't affected.
 - There is no audio. Add it to the finished clip.
 - It has been tested on Linux x86-64 only.

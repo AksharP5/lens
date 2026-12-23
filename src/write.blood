@@ -54,6 +54,16 @@ pub fn write_take(t: Take) -> std.bytes.Bytes {
         for i in 0..t.pictures.len() { out.push_str(if i == 0 { "${t.pictures[i]}" } else { ",${t.pictures[i]}" }) }
         out.push_byte(']')
     }
+    if !t.steps.is_empty() {
+        out.push_str(",\"steps\":[")
+        for i in 0..t.steps.len() {
+            let s = t.steps.get_view(i) ?? continue
+            out.push_str("${if i == 0 { "" } else { "," }}{\"tMs\":${s.t_ms},\"name\":")
+            push_json_str(mut out, s.name)
+            out.push_byte('}')
+        }
+        out.push_byte(']')
+    }
     out.push_str(",\"frames\":[")
     for i in 0..t.snapshots.len() {
         let s = t.snapshots[i]

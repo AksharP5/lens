@@ -130,6 +130,18 @@ priv fn read_sample(mut p: std.json.Pull) -> Sample fails { std.json.Bad, Fault 
     s
 }
 
+priv fn read_step(mut p: std.json.Pull) -> Step fails { std.json.Bad, Fault } {
+    let s = Step { t_ms: 0, name: "" }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "tMs" { s.t_ms = p.read_u64()? }
+        else if key == "name" { s.name = p.read_str()? }
+        else { p.skip_value()? }
+    }
+    s
+}
+
 priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, Fault } {
     let p = std.json.Pull.new(text)
     let seen: Vec<u64> = []
@@ -146,6 +158,10 @@ priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, F
         else if key == "pictures" && p.peek_kind()? is .Array {
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) { t.pictures.push(p.read_u64()?) }
+        }
+        else if key == "steps" && p.peek_kind()? is .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { t.steps.push(read_step(mut p)?) }
         }
         else if key == "frames" {
             p.enter_array()?
@@ -164,7 +180,7 @@ priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, F
 /// Reads a take. A failure names the frame or the element at fault.
 pub fn read_take(text: [u8]) -> Take fails { Fault } {
     let t = Take {
-        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [], touch: false, video: "", pictures: [],
+        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [], touch: false, video: "", pictures: [], steps: [],
     }
     let n = Names { ids: Map.new(), list: [] }
     try { read_body(text, mut t, mut n)? } catch {
@@ -187,5 +203,6 @@ pub fn read_take(text: [u8]) -> Take fails { Fault } {
     }
     t.cues.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
     t.cursor.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
+    t.steps.sort_by({ a, b => std.Ord.cmp(a.t_ms, b.t_ms) })
     t
 }

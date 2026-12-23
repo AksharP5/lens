@@ -72,6 +72,12 @@ The path starts from the take's own folder. The recording must show exactly the 
 
 `pictures` is for a recording whose pictures don't come at a steady rate, like the ones `lens film` makes. It lists when each picture begins, in milliseconds. The first is at 0.
 
+`steps` is where the script began each thing it did, for `lens diff`. A step's `name` is anything that stays the same between two recordings. Everything on screen should be at rest when a step begins, because Lens may pause there to let the other recording catch up. A recording that Lens pauses needs `pictures`.
+
+```json
+"steps": [{ "tMs": 1141, "name": "8:57" }, { "tMs": 4581, "name": "10:54" }]
+```
+
 If the pointer is already in the recording, leave `video` out and pass `--video screen.mp4` instead. Lens then draws no pointer and no ripples.
 
 ## Errors
