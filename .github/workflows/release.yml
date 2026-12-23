@@ -1,0 +1,92 @@
+# Builds a binary for each platform. A tag like v0.1.0 also publishes them as a release. A pull request
+# that changes how this works only builds and tries them.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, install.sh]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.19
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: ubuntu-24.04, file: lens-linux-x64, target: x86_64-unknown-linux-musl }
+          - { on: ubuntu-24.04-arm, file: lens-linux-arm64, target: aarch64-unknown-linux-musl }
+          - { on: macos-15, file: lens-macos-arm64 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+          sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install ffmpeg
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install --quiet ffmpeg; else sudo apt-get update -q && sudo apt-get install -qy ffmpeg musl-dev; fi
+      - run: blood pkg fetch
+      - run: blood test
+      # Linked with musl, a Linux build needs nothing from the system it runs on.
+      - run: blood build ${{ matrix.target && format('--target {0}', matrix.target) }} -o lens
+      - run: ./lens example | cmp - examples/take.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - run: ./lens film examples/tracker/demo.ts -o ${{ matrix.file }}.mp4
+      - run: mv lens ${{ matrix.file }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clip-${{ matrix.file }}
+          path: ${{ matrix.file }}.mp4
+
+  collect:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: lens-*
+          merge-multiple: true
+          path: files
+      - name: Install one the way a user does
+        run: |
+          cd files && sha256sum lens-* > SHA256SUMS && cat SHA256SUMS && cd ..
+          mkdir -p site/latest && ln -s "$PWD/files" site/latest/download
+          python3 -m http.server 8000 --directory site &
+          sleep 1
+          LENS_RELEASES=http://localhost:8000 LENS_DIR="$PWD/bin" sh install.sh
+          bin/lens example | cmp - examples/take.json
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "v$(bin/lens --version)" = "$TAG"
+          gh release create "$TAG" files/* --title "$TAG" --generate-notes

@@ -9,3 +9,4 @@ Lens turns a run of a real app into a clip that people want to watch. Its users 
 - A take is the only thing the recorder and the planner share. `docs/take.md` describes it, and a new field there is optional.
 - Everything in `assets/` comes from `./tools/media`. Numbers in the README come from `./tools/bench`, `blood bench` and `lens check`.
 - Write docs in plain words, for someone who has never seen the project.
+- Merging to `main` releases nothing. Pushing a tag like `v0.1.0` builds the binaries and publishes them, so only a maintainer does that, after changing the version in `package.blood` and `src/main.blood`.

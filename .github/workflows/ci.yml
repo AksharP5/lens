@@ -22,8 +22,8 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install Blood and ffmpeg
         run: |
-          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
-          sh install.sh --version "$BLOOD_VERSION"
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+          sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           sudo apt-get update -q
           sudo apt-get install -qy ffmpeg
