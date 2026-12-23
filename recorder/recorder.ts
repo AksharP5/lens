@@ -10,7 +10,7 @@ import { createRequire } from "node:module"
 import { delimiter, join, resolve } from "node:path"
 import { performance } from "node:perf_hooks"
 import { pathToFileURL } from "node:url"
-import type { BrowserContext, BrowserContextOptions, BrowserType, CDPSession, Frame, Locator, Page } from "playwright"
+import type { BrowserContext, BrowserContextOptions, BrowserType, Frame, Locator, Page } from "playwright"
 
 type Options = { script: string; out: string; url?: string; width: number; height: number; phone?: boolean; browser?: string }
 type Box = { x: number; y: number; w: number; h: number }
@@ -50,6 +50,8 @@ const HEAD_START_MS = 250
 /** A finger is seen this long before it touches. */
 const REACH_MS = 330
 const QUIET_MS = 220
+/** A click that opens or closes a tab is seen this long before the cut. */
+const LANDING_MS = 420
 /** How long to wait for a page that keeps moving, like a playing video, and for one that is loading. */
 const RESTLESS_MS = 1200
 const PATIENCE_MS = 5000
@@ -143,9 +145,97 @@ function survey(target?: globalThis.Element | void) {
       visit(child, style.position === "fixed" && style.overflow === "visible" ? all : inside)
     }
   }
-  if (document.body) visit(document.body, { l: 0, t: 0, r: width, b: height })
-  return { asked, elements, at: performance.timeOrigin + performance.now() }
+  for (const root of [document.body, document.querySelector("lens-menu")]) if (root) visit(root, { l: 0, t: 0, r: width, b: height })
+  return { asked, elements, width, at: performance.timeOrigin + performance.now() }
 }
+
+/**
+ * The part of the page whose pixels an action changed, for a chart, a canvas or a new color, which `survey`
+ * can't see. Takes JPEGs of the page a moment before the action, right before it, and after it. What was already
+ * moving doesn't count, and neither does `target`. This runs in the page, which can decode pictures.
+ */
+async function repainted({ pictures, target, width, height }: { pictures: string[]; target?: Box; width: number; height: number }) {
+  const CELL = 4
+  const [w, h] = [Math.ceil(width / CELL), Math.ceil(height / CELL)]
+  const [early, before, after] = await Promise.all(pictures.map(async (data) => {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }), { resizeWidth: w, resizeHeight: h, resizeQuality: "medium" })
+    const context = new OffscreenCanvas(w, h).getContext("2d")!
+    context.drawImage(bitmap, 0, 0)
+    return context.getImageData(0, 0, w, h).data
+  }))
+  const differ = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
+    Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!) > 36
+  let [left, top, right, bottom, cells] = [w, h, 0, 0, 0]
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      if (!differ(before!, after!, i) || differ(early!, before!, i)) continue
+      const [px, py] = [x * CELL, y * CELL]
+      if (target && px > target.x - 16 && px < target.x + target.w + 16 && py > target.y - 16 && py < target.y + target.h + 16) continue
+      cells++
+      left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1)
+    }
+  }
+  // A blinking caret or a hairline isn't something to look at.
+  return cells < 24 ? undefined : { x: left * CELL, y: top * CELL, w: (right - left) * CELL, h: (bottom - top) * CELL }
+}
+
+/**
+ * Opens a menu for `select` in the page, because the browser leaves the real one to the system, which isn't in
+ * the pictures. Says which of its options `wanted` is, or nothing when there is no menu to pick from. This runs
+ * in the page.
+ */
+function openMenu(select: HTMLSelectElement, wanted: unknown) {
+  if (select.tagName !== "SELECT" || select.multiple || select.size > 1 || select.disabled || Array.isArray(wanted)) return
+  const options = [...select.options]
+  const { value, label, index } = (wanted ?? {}) as { value?: string; label?: string; index?: number }
+  const picked = options.findIndex((o, i) => typeof wanted === "string" ? o.value === wanted || o.label === wanted
+    : (value ?? label ?? index) !== undefined && (value ?? o.value) === o.value && (label ?? o.label) === o.label && (index ?? i) === i)
+  if (picked < 0) return
+
+  const box = select.getBoundingClientRect()
+  const style = getComputedStyle(select)
+  const host = document.createElement("lens-menu")
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(`
+    [role=listbox] {
+      position: fixed; inset: auto; margin: 0; padding: 4px; box-sizing: border-box; overflow: auto; max-height: 280px;
+      background: Canvas; color: CanvasText; border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas); border-radius: 8px;
+      box-shadow: 0 10px 30px rgb(0 0 0 / .22); cursor: default;
+    }
+    [role=option] { padding: 5px 10px; border-radius: 5px; white-space: nowrap; min-height: 1.2em }
+    [role=option]:hover { background: #1f6feb; color: #fff }
+    [aria-disabled] { opacity: .45 }
+  `)
+  const list = document.createElement("div")
+  list.setAttribute("role", "listbox")
+  list.setAttribute("aria-label", "options")
+  list.popover = "manual"
+  Object.assign(list.style, { font: style.font, colorScheme: style.colorScheme, minWidth: `${box.width}px` })
+  options.forEach((o, i) => {
+    const row = document.createElement("div")
+    row.setAttribute("role", "option")
+    row.setAttribute("data-lens-option", String(i))
+    if (o.disabled) row.setAttribute("aria-disabled", "true")
+    row.textContent = o.label
+    list.append(row)
+  })
+  const root = host.attachShadow({ mode: "open" })
+  root.adoptedStyleSheets = [sheet]
+  root.append(list)
+  document.documentElement.append(host)
+  list.showPopover()
+  const { width, height } = list.getBoundingClientRect()
+  const below = box.bottom + 4 + height <= innerHeight || box.top < height
+  list.style.left = `${Math.max(Math.min(box.left, innerWidth - width - 4), 4)}px`
+  list.style.top = `${below ? box.bottom + 4 : box.top - 4 - height}px`
+  return picked
+}
+
+/** "Control+Shift+k" the way people write it. */
+const shortcut = (key: string) => key.split(/\+(?=.)/).map((k) =>
+  ({ ControlOrMeta: "Ctrl", Control: "Ctrl", Meta: "Cmd", Escape: "Esc" })[k] ?? (k.length === 1 ? k.toUpperCase() : k.replace(/^(Arrow|Key|Digit)(?=.)/, ""))).join(" + ")
 
 /**
  * The part of the page that differs between two lists: what is new, or else what moved up to fill a gap.
@@ -182,27 +272,55 @@ const apart = (a: Box, b: Box) => Math.hypot(
   Math.max(a.y - b.y - b.h, b.y - a.y - a.h, 0),
 )
 
-/** The browser's picture stream. Pictures only arrive when something on the page changes. */
+type Picture = { at: number; file: string; data: string }
+
+/** The browser's picture stream, from whichever tab is on camera. Pictures only arrive when something changes. */
 class Footage {
   private readonly dir: string
   private readonly writes: Promise<void>[] = []
+  private readonly latest = new Map<Page, Picture>()
+  private recent: Picture[] = []
+  private count = 0
+  private live: Page | undefined
   readonly shots: { at: number; file: string }[] = []
+  /** When the last picture came, and when the tab on camera came into view. */
   lastAt = 0
+  cutAt = 0
 
   constructor(dir: string) { this.dir = dir }
 
-  /** Pictures up to `width` by `height` real pixels. */
-  async start(cdp: CDPSession, width: number, height: number) {
+  /** Records `page`, in pictures up to `width` by `height` real pixels. */
+  async start(page: Page, width: number, height: number) {
     await mkdir(this.dir, { recursive: true })
+    const cdp = await page.context().newCDPSession(page)
     cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
       cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
-      const file = `${String(this.shots.length).padStart(6, "0")}.jpg`
-      this.lastAt = metadata.timestamp ? metadata.timestamp * 1000 : now()
-      this.shots.push({ at: this.lastAt, file })
-      this.writes.push(writeFile(join(this.dir, file), Buffer.from(data, "base64")))
+      const picture = { at: metadata.timestamp ? metadata.timestamp * 1000 : now(), file: `${String(this.count++).padStart(6, "0")}.jpg`, data }
+      this.writes.push(writeFile(join(this.dir, picture.file), Buffer.from(data, "base64")))
+      this.latest.set(page, picture)
+      if (this.live === page) this.show(picture)
     })
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, maxWidth: width, maxHeight: height })
   }
+
+  private show(picture: Picture) {
+    this.lastAt = picture.at
+    const at = Math.max(picture.at, this.cutAt)
+    if (this.shots.at(-1)?.at === at) this.shots.pop()
+    this.shots.push({ at, file: picture.file })
+    this.recent = [...this.recent.filter((p, i, all) => (all[i + 1]?.at ?? Infinity) > picture.at - 8000), picture]
+  }
+
+  /** Cuts to `page` at `at`, as it looks by then or as soon as there is something to see. */
+  cutTo(page: Page, at: number) {
+    this.live = page
+    this.cutAt = at
+    const picture = this.latest.get(page)
+    if (picture) this.show({ ...picture, at: now() })
+  }
+
+  /** What was on camera at `at`. */
+  pictureAt(at: number): string | undefined { return this.recent.findLast((p) => p.at <= at)?.data }
 
   finish() { return Promise.all(this.writes) }
 }
@@ -235,7 +353,10 @@ class Clock {
 
 /** Performs a script's actions the way a person would, and notes what they were. */
 class Director {
-  private readonly page: Page
+  /** The tab on camera. */
+  private page!: Page
+  private readonly tabs = new Map<Page, { ready: Promise<void>; prefix: string }>()
+  private readonly insides = new WeakMap<Frame, string>()
   private readonly footage: Footage
   private readonly size: { width: number; height: number }
   private readonly touch: boolean
@@ -255,13 +376,40 @@ class Director {
 
   constructor(page: Page, footage: Footage, size: { width: number; height: number }, touch: boolean) {
     this.touch = touch
-    this.page = page
     this.footage = footage
     this.size = size
     this.pointer = { x: size.width * 0.8, y: size.height * 0.88 }
-    page.on("request", (r) => { if (["document", "xhr", "fetch", "script", "stylesheet"].includes(r.resourceType())) this.requests.set(r, now()) })
-    page.on("requestfinished", (r) => this.requests.delete(r))
-    page.on("requestfailed", (r) => this.requests.delete(r))
+    const context = page.context()
+    context.on("request", (r) => { if (["document", "xhr", "fetch", "script", "stylesheet"].includes(r.resourceType())) this.requests.set(r, now()) })
+    context.on("requestfinished", (r) => this.requests.delete(r))
+    context.on("requestfailed", (r) => this.requests.delete(r))
+    context.on("page", (tab) => { this.enter(tab).catch(() => {}) }) // It may close before it opens.
+  }
+
+  /** Puts `page` on camera. The first time, it starts recording it and takes over its mouse and keyboard. */
+  async enter(page: Page) {
+    let tab = this.tabs.get(page)
+    if (!tab) {
+      const { width, height } = this.size
+      const density = this.touch ? 3 : 2
+      // A window that asks for its own size would change the size of the picture.
+      const sized = page.viewportSize()?.width === width ? Promise.resolve() : page.setViewportSize({ width, height })
+      tab = { ready: sized.then(() => this.footage.start(page, width * density, height * density)), prefix: this.tabs.size ? `tab-${this.tabs.size + 1}/` : "" }
+      this.tabs.set(page, tab)
+      this.wire(page)
+      page.on("close", () => {
+        this.tabs.delete(page)
+        const back = [...this.tabs.keys()].at(-1)
+        if (this.page === page && back) this.cutTo(back)
+      })
+    }
+    await tab.ready
+    if (this.page !== page && !page.isClosed()) this.cutTo(page)
+  }
+
+  private cutTo(page: Page) {
+    this.page = page
+    this.footage.cutTo(page, Math.max(now(), (this.cues.at(-1)?.at ?? 0) + LANDING_MS))
   }
 
   caption = (text: string) => { this.label = text }
@@ -323,9 +471,40 @@ class Director {
   }
 
   private async see(): Promise<Element[]> {
-    const { at, elements } = await this.page.evaluate(survey)
-    this.seen.push({ at, elements })
+    const { page } = this
+    const prefix = this.tabs.get(page)?.prefix ?? ""
+    const [main, ...inside] = await Promise.all([page.evaluate(survey), ...page.frames().slice(1, 13).map((f) => this.seeInside(f))])
+    const elements = [...main!.elements, ...inside.flatMap((found) => found?.elements ?? [])]
+      .map((e) => ({ ...e, id: prefix + e.id }))
+    if (page === this.page) this.seen.push({ at: Math.max(main!.at, this.footage.cutAt), elements })
     return elements
+  }
+
+  /** What is on screen in an iframe, in the page's own coordinates. */
+  private async seeInside(frame: Frame, target?: Locator): Promise<{ asked?: string; at: number; elements: Element[] } | undefined> {
+    const holder = await frame.frameElement().catch(() => undefined)
+    const outer = await holder?.boundingBox().catch(() => undefined)
+    const inner = await holder?.evaluate((el) => {
+      const { offsetWidth, clientLeft, clientTop, clientWidth, clientHeight } = el as HTMLElement
+      return { offsetWidth, clientLeft, clientTop, clientWidth, clientHeight }
+    }).catch(() => undefined)
+    if (!outer || !inner) return
+    // Without the border, and as large as the page around it draws it.
+    const scale = outer.width / (inner.offsetWidth || 1)
+    const box = { x: outer.x + inner.clientLeft * scale, y: outer.y + inner.clientTop * scale, width: inner.clientWidth * scale, height: inner.clientHeight * scale }
+    const { width, height } = this.size
+    if (box.width < 80 || box.height < 30 || box.x >= width || box.y >= height || box.x + box.width <= 0 || box.y + box.height <= 0) return
+    const found = await (target ? target.evaluate(survey) : frame.evaluate(survey)).catch(() => undefined)
+    if (!found) return
+    const name = this.insides.get(frame) ?? `frame-${++this.count}/`
+    this.insides.set(frame, name)
+    const k = box.width / found.width
+    const elements = found.elements.flatMap((e) => {
+      const [l, t] = [Math.max(box.x + e.x * k, 0), Math.max(box.y + e.y * k, 0)]
+      const [r, b] = [Math.min(box.x + (e.x + e.w) * k, width), Math.min(box.y + (e.y + e.h) * k, height)]
+      return r - l < 2 || b - t < 2 ? [] : [{ ...e, id: name + e.id, x: l, y: t, w: r - l, h: b - t, size: e.size && e.size * k }]
+    })
+    return { asked: found.asked && name + found.asked, at: found.at, elements }
   }
 
   /** Waits for the page to stop moving, and for whatever it began to load after `since`. */
@@ -346,6 +525,11 @@ class Director {
     if (last && last.id !== id) last.to = Math.min(last.to, at)
     this.cues.push({ at, id, action, label: this.label, holdMs })
     this.label = undefined
+  }
+
+  /** Shows a shortcut's keys when the script has no caption for it, or things would happen for no visible reason. */
+  private name(key: string) {
+    if (/.\+./.test(key) && !/^Shift\+.$/.test(key)) this.label ??= shortcut(key)
   }
 
   /** Marks part of the picture that isn't an element, for as long as it matters. */
@@ -382,12 +566,12 @@ class Director {
     if (!found) throw new Error(`${target} has no box on screen`)
     const box = { x: found.x, y: found.y, w: found.width, h: found.height }
     await this.rest(box)
-    const mine = await target.evaluate((el) => el.ownerDocument.defaultView === window.top)
-    if (mine) {
-      const { asked, elements, at } = await target.evaluate(survey)
-      this.seen.push({ at, elements })
-      if (asked) return { id: asked, box, chars: lettersIn(box, elements) }
-    }
+    const prefix = this.tabs.get(this.page)?.prefix ?? ""
+    const handle = await target.elementHandle()
+    const frame = await handle?.ownerFrame()
+    const asked = frame && frame !== this.page.mainFrame() ? (await this.seeInside(frame, target))?.asked : (await target.evaluate(survey)).asked
+    const elements = await this.see()
+    if (asked && elements.some((e) => e.id === prefix + asked)) return { id: prefix + asked, box, chars: lettersIn(box, elements) }
     return { id: this.region(`target-${++this.count}`, box, now()), box, chars: 0 }
   }
 
@@ -432,21 +616,23 @@ class Director {
     await this.glide(at, Math.min(box.w, box.h))
     await sleep(110)
     // Pointing at something is a way to say "read this".
-    return this.follow(action, id, work, action === "look" ? readingMs(chars) : 0)
+    return this.follow(action, id, box, work, action === "look" ? readingMs(chars) : 0)
   }
 
-  /** Cues `id`, does `work`, and if something else on the page changed, cues that too. */
-  private async follow(action: Cue["action"], id: string, work: () => Promise<unknown>, holdMs = 0) {
+  /** Cues `id`, which is at `box`, does `work`, and if something else on the page changed, cues that too. */
+  private async follow(action: Cue["action"], id: string, box: Box | undefined, work: () => Promise<unknown>, holdMs = 0) {
     const before = await this.see().catch(() => [])
     this.cue(action, id)
     const start = now()
+    const { page } = this
     const result = await work()
     // A finger lifts off, and leaves nothing hovered.
     if (this.touch) await this.originals.move.call(this.page.mouse, -1, -1)
     await this.settle(start)
     const after = await this.see().catch(() => before)
     const drop = (list: Element[]) => list.filter((e) => e.id !== id)
-    const news = changed(drop(before), drop(after))
+    const moved = page !== this.page
+    const news = changed(drop(before), drop(after)) ?? await this.repainted(start, box, after)
     if (!news) {
       this.owe(Math.max(LINGER_MS + holdMs - (now() - start), QUIET_MS), after.find((e) => e.id === id))
       return result
@@ -454,7 +640,7 @@ class Director {
     // Let the click land before attention moves on.
     await sleep(Math.max(500 - (now() - start), 0))
     const { width, height } = this.size
-    const all = news.box.w * news.box.h > width * height * PAGE_SIZED
+    const all = moved || news.box.w * news.box.h > width * height * PAGE_SIZED
     const label = this.label
     this.label = undefined
     this.cue("look", all ? PAGE_ID : this.region(`change-${++this.count}`, news.box, now()))
@@ -464,6 +650,14 @@ class Director {
     const beside = target && !all && apart(target, news.box) < 90
     this.owe(LINGER_MS + Math.max(holdMs, beside ? 250 : readingMs(Math.min(news.chars, 16))), all ? undefined : news.box)
     return result
+  }
+
+  /** What an action at `start` changed that isn't text or a control. */
+  private async repainted(start: number, target: Box | undefined, elements: Element[]) {
+    const [early, before, after] = [start - 350, start, Infinity].map((at) => this.footage.pictureAt(at))
+    if (!before || !after || before === after) return
+    const box = await this.page.evaluate(repainted, { pictures: [early ?? before, before, after], target, ...this.size }).catch(() => undefined)
+    return box && { box, chars: lettersIn(box, elements) }
   }
 
   /** Drags a slider's handle to a value, with the pointer on it. */
@@ -509,12 +703,7 @@ class Director {
    * these few cover them all. Each still ends in Playwright's own action, with its own checks.
    */
   direct() {
-    const { page } = this
-    const { mouse, keyboard } = page
-    this.originals.move = mouse.move
-    this.originals.type = keyboard.type
-
-    const frames: Record<string, (this: Frame, selector: string, ...rest: any[]) => Promise<unknown>> = Object.getPrototypeOf(page.mainFrame())
+    const frames: Record<string, (this: Frame, selector: string, ...rest: any[]) => Promise<unknown>> = Object.getPrototypeOf(this.page.mainFrame())
     const wrap = (name: string, paced: (raw: (...rest: any[]) => Promise<unknown>, target: Locator, rest: any[], frame: Frame) => Promise<unknown>) => {
       const original = frames[name]
       if (!original) throw new Error(`this Playwright has no ${name} action`)
@@ -524,9 +713,11 @@ class Director {
         const called = new Error().stack
         const options = rest.at(-1)
         const all = this.locator(selector)
-        // Actions that Lens itself makes, on another page, or off camera run as they are.
-        const done = !director.paced || this.page() !== page ? raw(...rest)
-          : director.quietly(() => paced(raw, options?.strict ? all : all.first(), rest, this))
+        // Actions that Lens itself makes, or off camera, run as they are.
+        const done = !director.paced ? raw(...rest) : director.quietly(async () => {
+          await director.enter(this.page())
+          return paced(raw, options?.strict ? all : all.first(), rest, this)
+        })
         return done.catch((e: Error) => {
           e.stack += `\n${called}` // The wrapping hides which line of the script this was.
           throw e
@@ -537,11 +728,24 @@ class Director {
     for (const name of ["click", "dblclick", "tap"]) {
       wrap(name, (raw, target, rest) => this.act("click", target, () => raw(...rest), rest[0]?.position))
     }
-    for (const name of ["check", "uncheck", "selectOption"]) {
+    for (const name of ["check", "uncheck"]) {
       wrap(name, (raw, target, rest) => this.act("click", target, () => raw(...rest)))
     }
+    wrap("selectOption", async (raw, target, rest, frame) => {
+      let option: number | undefined
+      await this.act("click", target, async () => { option = await target.evaluate(openMenu, rest[0]).catch(() => undefined) })
+      if (option === undefined) return raw(...rest)
+      return this.act("click", frame.locator(`[data-lens-option="${option}"]`), async () => {
+        await sleep(160) // The click is on the option, so it has to be seen there.
+        await frame.evaluate(() => document.querySelector("lens-menu")?.remove())
+        return raw(...rest)
+      })
+    })
     wrap("hover", (raw, target, rest) => this.act("look", target, () => raw(...rest), rest[0]?.position))
-    wrap("press", (raw, target, rest) => this.act("type", target, () => raw(...rest)))
+    wrap("press", (raw, target, rest) => {
+      this.name(rest[0])
+      return this.act("type", target, () => raw(...rest))
+    })
     wrap("type", (_raw, target, [text]) => this.act("type", target, async () => { await target.focus(); await this.keys(text) }))
     wrap("fill", async (raw, target, rest) => await target.getAttribute("type") === "range" ? this.slide(raw, target, rest) : this.act("type", target, async () => {
       const [text, options] = rest as [string, object?]
@@ -568,7 +772,8 @@ class Director {
       // One shot takes in both ends, so nobody misses the drop.
       const [x, y] = [Math.min(start.x, end.x) - 70, Math.min(start.y, end.y) - 40]
       const drag = this.region(`drag-${++this.count}`, { x, y, w: Math.max(start.x, end.x) + 70 - x, h: Math.max(start.y, end.y) + 40 - y }, now())
-      return this.follow("click", drag, async () => {
+      return this.follow("click", drag, undefined, async () => {
+        const { mouse } = this.page
         await mouse.down()
         await sleep(120)
         await this.glide(end, 40, true)
@@ -576,12 +781,19 @@ class Director {
         await mouse.up()
       })
     })
+  }
 
-    const { down, up, wheel } = mouse
+  /** Takes over a page's own mouse and keyboard. */
+  private wire(page: Page) {
+    const { mouse, keyboard } = page
+    this.originals.move = mouse.move
+    this.originals.type = keyboard.type
+    const { down, up, wheel, click } = mouse
     const { press } = keyboard
     mouse.move = async (x, y, options) => {
       if (!this.paced) return this.originals.move.call(mouse, x, y, options)
       await this.quietly(async () => {
+        await this.enter(page)
         await this.begin()
         // With the button down the script is drawing, and its path is the point.
         if (this.down && !options?.steps) return this.point({ x, y })
@@ -593,6 +805,7 @@ class Director {
       this.down = true
       if (this.paced) {
         const { x, y } = this.pointer
+        await this.enter(page)
         await this.begin()
         this.cue("click", this.region(`target-${++this.count}`, { x: x - 60, y: y - 40, w: 120, h: 80 }, now()))
       }
@@ -600,12 +813,19 @@ class Director {
     }
     mouse.up = async (options) => { this.down = false; return up.call(mouse, options) }
     mouse.click = async (x, y, options) => {
-      await mouse.move(x, y)
-      for (let i = 0; i < (options?.clickCount ?? 1); i++) { await mouse.down(options); await mouse.up(options) }
-      if (this.paced) { await this.settle(); this.owe(LINGER_MS) }
+      if (!this.paced) return click.call(mouse, x, y, options)
+      await this.quietly(async () => {
+        await this.enter(page)
+        await this.begin()
+        const box = { x: x - 60, y: y - 40, w: 120, h: 80 }
+        await this.rest(box)
+        await this.glide({ x, y })
+        await this.follow("click", this.region(`target-${++this.count}`, box, now()), { x, y, w: 0, h: 0 }, () => click.call(mouse, x, y, options))
+      })
     }
     mouse.wheel = async (dx, dy) => {
       if (!this.paced) return wheel.call(mouse, dx, dy)
+      await this.enter(page)
       await this.begin()
       await this.rest()
       const steps = Math.max(8, Math.min(48, Math.round(Math.hypot(dx, dy) / 24)))
@@ -619,20 +839,24 @@ class Director {
       }
       await this.settle()
     }
-    const focused = async () => (await this.find(page.locator(":focus").first()).catch(() => undefined))?.id ?? PAGE_ID
+    const focused = async () => await this.find(page.locator(":focus").first()).catch(() => undefined) ?? { id: PAGE_ID, box: undefined }
     keyboard.press = async (key, options) => {
       if (!this.paced) return press.call(keyboard, key, options)
       await this.quietly(async () => {
+        await this.enter(page)
         await this.begin()
         await this.rest()
-        await this.follow("look", PAGE_ID, () => press.call(keyboard, key, options))
+        this.name(key)
+        await this.follow("look", PAGE_ID, undefined, () => press.call(keyboard, key, options))
       })
     }
     keyboard.type = async (text, options) => {
       if (!this.paced) return this.originals.type.call(keyboard, text, options)
       await this.quietly(async () => {
+        await this.enter(page)
         await this.begin()
-        await this.follow("type", await focused(), () => this.keys(text))
+        const { id, box } = await focused()
+        await this.follow("type", id, box, () => this.keys(text))
       })
     }
   }
@@ -717,7 +941,7 @@ async function record({ script, out, url, width, height, phone = false, browser:
     const page = await context.newPage()
     const footage = new Footage(join(out, "frames"))
     const director = new Director(page, footage, size, phone)
-    await footage.start(await context.newCDPSession(page), width * density, height * density)
+    await director.enter(page)
     director.direct()
     const sampling = director.sample()
     if (url) await page.goto(url)

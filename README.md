@@ -122,7 +122,7 @@ Run `./tools/bench` and `blood bench` to measure your machine.
 
 ## Limits
 
-- `lens film` films one page in Chromium. It skips new tabs and popups, and only partly understands iframes and canvases. [The full list](docs/scripts.md#what-it-cant-film).
+- `lens film` films web pages in Chromium. It can't show `alert` boxes, file pickers or other windows that aren't part of a page. [The full list](docs/scripts.md#what-it-cant-film).
 - Two recordings of the same script differ by a few milliseconds, as your app does. Rendering one recording twice gives the same frames.
 - A page that repaints all the time at a large window size records at about 40 frames a second, not 60.
 - One wide shot is the only way it shows two distant things at once. It never splits the screen.
