@@ -57,6 +57,8 @@ const QUIET_MS = 220
 const LANDING_MS = 420
 /** How long to wait for a page that keeps moving, like a playing video, and for one that is loading. */
 const RESTLESS_MS = 1200
+/** A page that hasn't drawn anything for this long isn't going to. */
+const PAINT_MS = 500
 const PATIENCE_MS = 5000
 const SAMPLE_MS = 100
 /** A change that covers more of the page than this is a new page to the viewer. */
@@ -316,6 +318,8 @@ class Footage {
     cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
       cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
       const picture = { at: metadata.timestamp ? metadata.timestamp * 1000 : now(), file: `${String(this.count++).padStart(6, "0")}.jpg`, data }
+      // A busy browser can send an older picture after a newer one.
+      if (picture.at < (this.latest.get(page)?.at ?? 0)) return
       this.writes.push(writeFile(join(this.dir, picture.file), Buffer.from(data, "base64")))
       this.latest.set(page, picture)
       if (this.live === page) this.show(picture)
@@ -543,8 +547,12 @@ class Director {
   /** Waits for the page to stop moving, and for whatever it began to load after `since`. */
   private async settle(since = 0) {
     const start = now()
+    // On a slow computer the page can take a while to draw what was just done.
+    const drawn = this.page.evaluate(() => new Promise<unknown>((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    await Promise.race([drawn.catch(() => {}), sleep(PAINT_MS)])
+    const ready = now()
     while (now() - start < PATIENCE_MS) {
-      const quiet = now() - Math.max(this.footage.lastAt, start)
+      const quiet = now() - Math.max(this.footage.lastAt, ready)
       const loading = [...this.requests.values()].some((at) => at >= since)
       if (!loading && (quiet >= QUIET_MS || now() - start > RESTLESS_MS)) return
       await sleep(30)
