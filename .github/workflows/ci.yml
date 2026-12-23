@@ -31,6 +31,17 @@ jobs:
       - run: blood check
       - run: blood test
       - run: blood build -o lens
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run check
+      - name: The recorder in the binary is current
+        run: ./tools/bake-recorder && git diff --exit-code src/recorder.blood
+      - name: Film real pages
+        run: npm test
       - name: The example take is current
         run: ./lens example | cmp - examples/take.json
       - name: Film the example
@@ -38,3 +49,11 @@ jobs:
           ./lens check examples/take.json --portrait
           ./lens render examples/take.json --portrait --edits examples/cuts.toml -o phone.mp4
           test "$(ffprobe -v error -show_entries stream=width,height,nb_frames -of csv=p=0 phone.mp4)" = 1080,1920,900
+      - name: Film the example app
+        run: |
+          ./lens film examples/tracker/demo.ts -o demo.mp4 --phone demo-phone.mp4
+          test "$(ffprobe -v error -show_entries stream=width,height -of csv=p=0 demo-phone.mp4)" = 1080,1920
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clips
+          path: "*.mp4"

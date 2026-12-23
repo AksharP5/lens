@@ -1,6 +1,6 @@
 # The take format
 
-A take is one JSON object. It says what was on screen, moment by moment, and what mattered.
+A take is one JSON object. It says what was on screen, moment by moment, and what mattered. `lens film` writes one for you. This page is for writing your own, or reading the one it made.
 
 ```json
 {
@@ -60,9 +60,17 @@ Lens skips every field it doesn't know, at every level, so a recorder can add it
 
 ## Filming a recording
 
-`--video screen.mp4` films a real screen recording instead of drawing the boxes. The recording must show exactly the scene, from the same first moment. Its resolution can be anything. A 2x recording looks sharper up close.
+Without a recording, Lens draws the boxes and text itself. To film real pixels, name the recording in the take:
 
-Lens leaves the pointer to the recording. If the recording ends early, its last picture holds.
+```json
+"video": "screen.mp4"
+```
+
+The path starts from the take's own folder. The recording must show exactly the scene, from the same first moment, without the pointer. Lens draws the pointer from `cursor`. The resolution can be anything. A 2x recording looks sharper up close. If the recording ends early, its last picture holds.
+
+`pictures` is for a recording whose pictures don't come at a steady rate, like the ones `lens film` makes. It lists when each picture begins, in milliseconds. The first is at 0.
+
+If the pointer is already in the recording, leave `video` out and pass `--video screen.mp4` instead. Lens then draws no pointer and no ripples.
 
 ## Errors
 

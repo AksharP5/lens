@@ -2,7 +2,17 @@
 
 Lens has the whole take before it plans anything. So it can do what a live cursor follower can't, and start moving before the click.
 
-## 1. Find what matters
+## 1. Record
+
+`lens film` runs your script with the Playwright in your project. The recorder steps in between the script and Playwright's actions. Before each one it scrolls the target into view if it has to and moves the pointer there along a slight arc. Then it lets Playwright do the action, and waits for the page to stop loading and moving.
+
+Three things are written down as this happens. Chromium sends a picture each time the page changes, at twice the window's resolution. The recorder lists the text and controls on screen about ten times a second. It also marks each action, and compares the page before and after to find what changed. That change becomes something for the camera to show.
+
+The pointer isn't in the pictures. Lens draws it afterwards, so it stays sharp up close.
+
+Code: [recorder.ts](../recorder/recorder.ts), which `lens` carries inside its binary
+
+## 2. Find what matters
 
 Focus in a real session is noisy. It flickers over every row the pointer crosses. Lens turns focus and cues into a short list of beats. A beat has one target, the time it matters, the part that must stay visible, and an estimate of how long it takes to read.
 
@@ -10,13 +20,13 @@ Glances shorter than 650 ms are dropped, or 1 second in a take that has cues. Th
 
 Code: [beats.blood](../src/beats.blood)
 
-## 2. Frame each group
+## 3. Frame each group
 
 For one or more beats in a row, Lens works out a single camera position that keeps every target inside the safe area with its text at a comfortable size. It tries standing back too, because a tight shot that cuts sentences in half reads worse than a slightly smaller one. The safe area is smaller in portrait, where phone apps draw their own controls, and leaves room for captions.
 
 Code: [frame.blood](../src/frame.blood)
 
-## 3. Choose the cuts
+## 4. Choose the cuts
 
 Any split of the beats into groups is a possible plan. Each has a cost: small type, cut-off words, each move and its length, arriving late, and leaving before something is read. Dynamic programming finds the cheapest split, considering up to eight beats per shot. The result is the minimum under those costs, not the end state of a control loop, so nothing can oscillate. Planning a ten minute take means 200 cues and takes around 11 ms.
 
@@ -24,7 +34,7 @@ Portrait and landscape are planned separately from the same beats. That is why a
 
 Code: [plan.blood](../src/plan.blood)
 
-## 4. Move
+## 5. Move
 
 Between shots the camera follows the path from van Wijk and Nuij's [Smooth and efficient zooming and panning](https://doi.org/10.1109/INFVIS.2003.1249004) (2003). Over a long distance it pulls back, travels and pushes in as one curve. The camera aims to land 750 ms before a click, and leaves only after the result has been up for 750 ms.
 
@@ -32,9 +42,9 @@ With `--reduced-motion` nothing slides. Lens cuts, with a 260 ms dissolve.
 
 Code: [flight.blood](../src/flight.blood)
 
-## 5. Render
+## 6. Render
 
-The camera is exactly still between moves, so most frames differ from the last one only near the pointer. Each worker keeps its previous frame and redraws just that part. A test checks that this gives the same bytes as drawing every frame from scratch. Frames reach ffmpeg as BT.709 YUV.
+The camera is exactly still between moves, so most frames differ from the last one only near the pointer. Each worker keeps its previous frame and redraws just that part. A test checks that this gives the same bytes as drawing every frame from scratch. In a recording, each picture is decoded once and shared by every frame that shows it. Frames reach ffmpeg as BT.709 YUV.
 
 Code: [reel.blood](../src/reel.blood)
 

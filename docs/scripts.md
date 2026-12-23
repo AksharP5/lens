@@ -1,0 +1,75 @@
+# Demo scripts
+
+A demo script is a `.js` or `.ts` file that uses your app through [Playwright](https://playwright.dev/docs/api/class-page). `lens film` runs it in a real browser, slowed to the pace of a person, and films what happens.
+
+```js
+export default async ({ page, caption }) => {
+  await page.goto("http://localhost:3000")
+
+  caption("Search narrows as you type")
+  await page.getByPlaceholder("Search issues").fill("coupon")
+  await page.getByRole("link", { name: "Checkout total is wrong" }).click()
+}
+```
+
+You don't need waits, zooms or pointer moves. Lens glides the pointer to each target, types letter by letter, waits for the page to settle, and stays long enough to read what changed.
+
+## What the script gets
+
+- `page` and `context` are Playwright's own.
+- `caption(text)` shows `text` with the next thing the script does.
+- `look(locator)` points the camera at something without touching it. `look(locator, { holdMs: 3000 })` stays for three seconds.
+- `offCamera(async () => { ... })` does its work at full speed and cuts it out of the clip. Use it to sign in or fill in test data halfway through.
+
+Filming starts at the first action, so loading the page is never in the clip.
+
+## Browser settings
+
+Export `use` to set any [Playwright context option](https://playwright.dev/docs/api/class-browser#browser-new-context), such as a saved login or dark mode:
+
+```js
+export const use = { storageState: "login.json", colorScheme: "dark" }
+```
+
+Lens sets the viewport and pixel ratio itself. Change the window with `--window 1440x900`.
+
+`--url http://localhost:3000` opens that page first and resolves the script's paths from it, so one script can film your machine and a preview deployment.
+
+## What each action looks like
+
+| In the script | In the clip |
+|---|---|
+| `click`, `check`, `selectOption` | The pointer glides over and clicks. If something else on the page changes, the camera shows that next |
+| `fill`, `pressSequentially`, `keyboard.type` | Text appears letter by letter |
+| `fill` on a range input | The pointer drags the handle to the value |
+| `hover` | The pointer rests there while the text is read |
+| `dragTo` | One shot shows both ends |
+| `mouse.wheel` | A smooth scroll |
+| Any action on something out of view | The page scrolls to it first |
+
+## When something is wrong
+
+Lens prints Playwright's error with the line of your script, and exits with status 1. It doesn't touch the clip from last time.
+
+```console
+$ lens film demo.js -o demo.mp4
+demo.js:6: locator.click: Timeout 30000ms exceeded.
+```
+
+## Filming it again
+
+`--keep take/` keeps the recording. You can then change the framing without running the app:
+
+```sh
+lens film demo.js --keep take/
+lens render take/take.json -o square.mp4 --size 1080x1080
+lens render take/take.json -o demo.mp4 --edits cuts.toml
+```
+
+The folder holds screenshots of everything the browser showed, so treat it like any other recording of your app.
+
+## What it can't film
+
+- New tabs and popups. The camera stays on the first page.
+- Changes inside an iframe, or with no text or controls in them, such as a canvas redrawing. They are in the picture, but the camera won't go to them by itself. Use `look`.
+- Native menus. The list a `<select>` opens belongs to the operating system, so only the new value shows.

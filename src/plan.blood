@@ -161,6 +161,15 @@ priv fn with_bookends(t: Take, move beats: Vec<Beat>) -> Vec<Beat> {
 /// Plans the camera for a whole take.
 pub fn plan(t: Take, f: Faces, format: Format, how: Motion, pins: [Edit]) -> Plan {
     let beats = with_bookends(t, with_edits(t, f, beats_of(t, f), pins, format))
+    for b in mut beats {
+        if !b.page { continue }
+        // A wide picture can show a whole page. On a phone it would be too small to read, so go to its heading.
+        if format.portrait() { b.full = b.core } else {
+            b.full = t.scene()
+            b.core = t.scene()
+            b.size = 0.0
+        }
+    }
     let words = words_of(t, f, beats)
     let scene = t.scene()
     let n = beats.len()
@@ -220,6 +229,7 @@ pub fn Plan.title(p: Plan, t: Take, s: Shot) -> str {
     let out = ""
     for i in s.first..s.last {
         let b = p.beats[i]
+        if i > s.first && b.pin.is_none() && b.id == p.beats[i - 1].id { continue }
         if !out.is_empty() { out.push(" + ") }
         out.push(if b.pin.is_some() { "your shot" } else if b.id is .Some(id) { t.names[id.to_u64()].clone() } else { "everything" })
     }

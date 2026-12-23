@@ -7,8 +7,19 @@ namespace lens
 /// One camera's picture within the frame.
 pub struct Feed { pub pane: Pane, pub track: Track, pub captions: bool }
 
+/// Where the scene's pixels come from.
+@derive(Copy, Eq, Show)
+pub enum Footage {
+    /// Lens draws them from the take's geometry.
+    Drawn
+    /// A recording of the page alone, so Lens adds the pointer.
+    Bare
+    /// A screen recording that already shows a pointer.
+    Whole
+}
+
 /// Everything a frame is made from.
-pub struct Reel { pub look: Look, pub take: Take, pub feeds: Vec<Feed>, pub w: u64, pub h: u64, pub fps: u64, pub sheet: Option<Sheet>, pub filmed: bool }
+pub struct Reel { pub look: Look, pub take: Take, pub feeds: Vec<Feed>, pub w: u64, pub h: u64, pub fps: u64, pub sheet: Option<Sheet>, pub footage: Footage }
 
 /// Frames a worker renders in a row, so it can build each on the last.
 priv const RUN: u64 = 8
@@ -24,6 +35,26 @@ pub struct Worker {
 
 pub fn Reel.count(r: Reel) -> u64 { r.feeds[0].track.frames.len() }
 
+/// The recording's picture that frame `i` shows.
+pub fn Reel.picture_at(r: Reel, i: u64) -> u64 {
+    let begins = r.take.pictures
+    // A recording that doesn't say when its pictures begin is read as one for every frame.
+    if r.footage != .Bare || begins.is_empty() { return i }
+    let ms = frame_ms(i, r.fps).round().to_u64()
+    let (lo, hi): (u64, u64) = (0, begins.len())
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if begins[mid] <= ms { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// How to read this reel's recording from frame `i` on.
+pub fn Reel.pace(r: Reel, i: u64) -> Pace {
+    if r.footage != .Bare || r.take.pictures.is_empty() { return .Steady { fps: r.fps, from_ms: frame_ms(i, r.fps) } }
+    .Each { first: r.picture_at(i) }
+}
+
 /// What the still part of frame `i` depends on. Equal keys draw equal pixels.
 priv fn Reel.key(r: Reel, i: u64, ms: f64) -> Vec<f64> {
     let out: Vec<f64> = []
@@ -35,9 +66,10 @@ priv fn Reel.key(r: Reel, i: u64, ms: f64) -> Vec<f64> {
         out.push(s.mix)
         if f.captions { r.take.caption_key(ms, mut out) }
     }
-    // A recording can change on any frame.
-    out.push(if r.filmed { i.to_f64() } else { r.take.index_at(ms.to_u64()).to_f64() })
-    out.push((ms / CARET_MS).floor())
+    if r.footage == .Drawn {
+        out.push(r.take.index_at(ms.to_u64()).to_f64())
+        out.push((ms / CARET_MS).floor())
+    } else { out.push(r.picture_at(i).to_f64()) }
     out
 }
 
@@ -81,8 +113,7 @@ pub fn Reel.frame(r: Reel, mut w: Worker, plate: Plate, i: u64) {
     let old = std.mem.take(mut w.patches)
     w.under.clear()
     for f in r.feeds {
-        // A recording already has its pointer.
-        if r.filmed { break }
+        if r.footage == .Whole { break }
         let cam = f.track.frames[i].cam
         let p = r.take.pointer_patch(f.pane, cam, ms) ?? continue
         w.lift(p)
@@ -123,19 +154,22 @@ pub fn Worker.new(r: Reel) -> Worker {
     Worker { canvas: Canvas.new(r.w, r.h), out: Vec.filled(yuv_len(r.w, r.h), 0), key: [], under: [], patches: [] }
 }
 
-/// Renders every frame and hands them to `sink` in order. For a filmed reel `load` fetches the next
-/// picture into the plate it is given, and answers whether it could.
+/// Renders every frame and hands them to `sink` in order. For a filmed reel `load` reads the
+/// recording's next picture into the plate at the index it is given, and answers whether it could.
 @inline
 pub fn Reel.render(r: Reel, load: |mut Vec<Plate>, u64| -> bool, sink: |[u8]| -> () fails E) needs { std.tasks.Tasks } fails E {
     let size = yuv_len(r.w, r.h)
     let total = r.count()
-    // Pictures from a recording share nothing between frames, and are large.
-    let run = if r.filmed { 2 } else { RUN }
+    // One picture for every frame shares nothing between frames, and pictures are large.
+    let run = if r.pace(0) is .Steady { .. } && r.footage != .Drawn { 2 } else { RUN }
     let lanes: Vec<Lane> = []
     for _ in 0..std.num.min(std.tasks.Tasks.width(), (total + run - 1) / run) {
         lanes.push(Lane { worker: Worker.new(r), frames: Vec.filled(size * run, 0), first: 0, count: 0 })
     }
-    let plates = [Plate.none() for _ in 0..lanes.len() * run]
+    // `plates[plate_of[k]]` is what the batch's frame `k` shows. The last one carries over to the next batch.
+    let plates: Vec<Plate> = [Plate.none()]
+    let plate_of: Vec<u64> = Vec.filled(lanes.len() * run, 0)
+    let (read, last): (u64, u64) = (0, 0)
     let at: u64 = 0
     while at < total {
         let start = at
@@ -144,8 +178,24 @@ pub fn Reel.render(r: Reel, load: |mut Vec<Plate>, u64| -> bool, sink: |[u8]| ->
             lane.count = std.num.min(run, total - at)
             at += lane.count
         }
-        if r.filmed { for i in 0..at - start { if !load(mut plates, i) { return } } }
-        std.tasks.par_for_chunks_mut<Lane>(mut lanes.view_of_mut(), 1, |_i: u64, mut mine: [Lane]| -> () { r.fill(mut mine[0], plates, start) })
+        if r.footage != .Drawn {
+            plates.swap(0, last)
+            last = 0
+            for i in start..at {
+                let want = r.picture_at(i) + 1
+                if read < want {
+                    // The first frame's picture replaces the one carried over.
+                    if i > start { last += 1 }
+                    if last == plates.len() { plates.push(Plate.none()) }
+                    while read < want {
+                        if !load(mut plates, last) { return }
+                        read += 1
+                    }
+                }
+                plate_of[i - start] = last
+            }
+        }
+        std.tasks.par_for_chunks_mut<Lane>(mut lanes.view_of_mut(), 1, |_i: u64, mut mine: [Lane]| -> () { r.fill(mut mine[0], plates, plate_of, start) })
         for lane in lanes {
             for k in 0..lane.count { sink(lane.frames.view_of()[k * size..(k + 1) * size])? }
         }
@@ -155,11 +205,11 @@ pub fn Reel.render(r: Reel, load: |mut Vec<Plate>, u64| -> bool, sink: |[u8]| ->
 /// One worker's share of a batch.
 priv struct Lane { worker: Worker, frames: Vec<u8>, first: u64, count: u64 }
 
-/// Renders a lane's frames. `plates` holds the batch's pictures, from frame `start` on.
-priv fn Reel.fill(r: Reel, mut lane: Lane, plates: [Plate], start: u64) {
+/// Renders a lane's frames, in a batch that starts at frame `start`.
+priv fn Reel.fill(r: Reel, mut lane: Lane, plates: [Plate], plate_of: [u64], start: u64) {
     let size = yuv_len(r.w, r.h)
     for k in 0..lane.count {
-        r.frame(mut lane.worker, plates[lane.first + k - start], lane.first + k)
+        r.frame(mut lane.worker, plates[plate_of[lane.first + k - start]], lane.first + k)
         lane.frames.copy_from_slice(k * size, lane.worker.out, 0, size)
     }
 }

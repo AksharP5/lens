@@ -187,11 +187,26 @@ pub fn film_size(path: str) -> (u64, u64) needs { std.sys.Process } fails { Faul
     (w, h)
 }
 
-/// Opens the recording at `path`, `from_ms` in, as `fps` frames a second.
-pub fn open_film(path: str, size: (u64, u64), fps: u64, from_ms: f64) -> Film needs { std.sys.Process } fails { Fault } {
+/// Which pictures of a recording to read.
+pub enum Pace {
+    /// As many a second, from this many milliseconds in.
+    Steady { fps: u64, from_ms: f64 }
+    /// Each one once, from this one on.
+    Each { first: u64 }
+}
+
+/// Opens the recording at `path`.
+pub fn open_film(path: str, size: (u64, u64), pace: Pace) -> Film needs { std.sys.Process } fails { Fault } {
     let cmd = std.sys.command("ffmpeg")
-    // The last picture is held if the recording ends before the take does.
-    for a in ["-hide_banner", "-loglevel", "error", "-ss", "${from_ms.round().to_u64()}ms", "-i", file_arg(path), "-an", "-vf", "fps=$fps:start_time=0,tpad=stop=-1:stop_mode=clone,scale=out_color_matrix=bt709:out_range=tv", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"] { std.sys.arg(mut cmd, a) }
+    for a in ["-hide_banner", "-loglevel", "error"] { std.sys.arg(mut cmd, a) }
+    // Only when seeking: even a seek to 0 loses the first picture of a list of images.
+    if pace is .Steady { from_ms, .. } { if from_ms > 0.0 { for a in ["-ss", "${from_ms.round().to_u64()}ms"] { std.sys.arg(mut cmd, a) } } }
+    let filter = match pace {
+        // The last picture is held if the recording ends before the take does.
+        .Steady { fps, .. } => "fps=$fps:start_time=0,tpad=stop=-1:stop_mode=clone"
+        .Each { first } => "select=gte(n\\,$first)"
+    }
+    for a in ["-i", file_arg(path), "-an", "-vf", "$filter,scale=out_color_matrix=bt709:out_range=tv", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"] { std.sys.arg(mut cmd, a) }
     let options = std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, ..std.sys.SpawnOptions.piped() }
     let child = std.sys.spawn_io(cmd, options) catch { e => fail no_ffmpeg(e, "ffmpeg") }
     Film { w: size.0, h: size.1, child: move child, ahead: std.bytes.Bytes.new() }

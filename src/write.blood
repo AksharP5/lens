@@ -43,7 +43,17 @@ pub fn write_take(t: Take) -> std.bytes.Bytes {
     out.push_str("{\"version\":1,\"width\":")
     push_num(mut out, t.width)
     push_field(mut out, "height", t.height)
-    out.push_str(",\"durationMs\":${t.duration_ms},\"frames\":[")
+    out.push_str(",\"durationMs\":${t.duration_ms}")
+    if !t.video.is_empty() {
+        out.push_str(",\"video\":")
+        push_json_str(mut out, t.video)
+    }
+    if !t.pictures.is_empty() {
+        out.push_str(",\"pictures\":[")
+        for i in 0..t.pictures.len() { out.push_str(if i == 0 { "${t.pictures[i]}" } else { ",${t.pictures[i]}" }) }
+        out.push_byte(']')
+    }
+    out.push_str(",\"frames\":[")
     for i in 0..t.snapshots.len() {
         let s = t.snapshots[i]
         out.push_str(if i == 0 { "\n" } else { ",\n" })
