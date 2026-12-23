@@ -41,6 +41,8 @@ priv const ROOM: f64 = 0.86
 priv const CLOSEST: f64 = 3.4
 /// Moving in by less than this isn't worth the move.
 priv const WORTH_IT: f64 = 1.2
+/// How near the sides of the picture a target may come, as a fraction of the view.
+priv const SLIVER: f64 = 0.02
 /// How much backdrop may show past the window's edge, as a fraction of the view.
 priv const PEEK: f64 = 0.06
 
@@ -119,6 +121,13 @@ pub fn Format.frame(f: Format, scene: Rect, full: Rect, core: Rect, size: f64, e
         y: settle(core.y, core.bottom(), full.y, full.bottom(), h, s.y, s.bottom(), scene.h, f.drop(scene, k)),
         w,
     }
+}
+
+/// `cam`, moved sideways as little as it takes to show all of `full`, if there is room for it.
+pub fn Camera.showing(cam: Camera, full: Rect) -> Camera {
+    let half = cam.w * (0.5 - SLIVER)
+    if full.w > half * 2.0 { return cam }
+    Camera { x: cam.x.clamp(full.right() - half, full.x + half), ..cam }
 }
 
 /// The part of the scene in the picture.

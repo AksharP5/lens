@@ -36,7 +36,7 @@ priv fn read_len(mut p: std.json.Pull) -> f64 fails { std.json.Bad, Fault } {
 }
 
 priv fn read_element(mut p: std.json.Pull, mut n: Names) -> Element fails { std.json.Bad, Fault } {
-    let e = Element { id: 0, rect: Rect { x: 0.0, y: 0.0, w: -1.0, h: -1.0 }, text: "", role: .Box, tone: .Plain, size: 0.0 }
+    let e = Element { id: 0, rect: Rect { x: 0.0, y: 0.0, w: -1.0, h: -1.0 }, text: "", role: .Box, tone: .Plain, size: 0.0, align: .Left }
     let named = false
     p.enter_object()?
     while p.next_field_key()? is .Some(raw) {
@@ -52,6 +52,7 @@ priv fn read_element(mut p: std.json.Pull, mut n: Names) -> Element fails { std.
         else if key == "text" && p.peek_kind()? is .Str { e.text = p.read_str()? }
         else if key == "role" && p.peek_kind()? is .Str { e.role = role_of(p.read_str()?) }
         else if key == "tone" && p.peek_kind()? is .Str { e.tone = tone_of(p.read_str()?) }
+        else if key == "align" && p.peek_kind()? is .Str { e.align = match p.read_str()? { "center" => .Center, "right" => .Right, _ => .Left } }
         else if key == "size" && p.peek_kind()? is .Number { e.size = read_len(mut p)?.max(0.0) }
         else { p.skip_value()? }
     }

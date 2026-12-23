@@ -142,6 +142,9 @@ priv fn core_of(t: Take, els: [Element], i: u64, f: Faces) -> (Rect, f64, u64) {
     }
     let words = best ?? return (e.rect, if e.size > 0.0 { e.size } else { WORDLESS_SIZE }, 0)
     if e.rect.holds(t.scene(), 2.0) { return (words, size, chars) }
+    let (before, after) = (words.x - e.rect.x, e.rect.right() - words.right())
+    // Words in the middle of a button say it all.
+    if e.role is .Button && before > 24.0 && (before - after).abs() < before * 0.4 { return (Rect { x: words.x - 16.0, y: e.rect.y, w: words.w + 32.0, h: e.rect.h }, size, chars) }
     // Keep from the leading edge, where the icon and number are, to the end of the words.
     (Rect { x: e.rect.x, y: e.rect.y, w: (words.right() + 16.0).min(e.rect.right()) - e.rect.x, h: e.rect.h }, size, chars)
 }

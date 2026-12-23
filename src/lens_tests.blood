@@ -258,6 +258,17 @@ test "a long caption stays in the picture" {
     for y in 0..pane.h { assert c.px[y * pane.w] == 0 && c.px[y * pane.w + pane.w - 1] == 0 }
 }
 
+test "a close-up keeps all of a wide button in the picture" {
+    let text = "{\"version\":1,\"width\":390,\"height\":620,\"durationMs\":6000,\"frames\":[{\"tMs\":0,\"elements\":[{\"id\":\"go\",\"x\":40,\"y\":40,\"w\":300,\"h\":21,\"text\":\"Go\",\"size\":13,\"role\":\"button\",\"align\":\"center\"}]}],\"cues\":[{\"tMs\":2500,\"id\":\"go\",\"action\":\"click\"}]}"
+    let bytes = std.bytes.of_str(text)
+    let t = read_take(bytes.view_of())?
+    let format = Format.of(540, 960, 30, true)
+    let look = Look.new(.Dark)
+    let view = format.view(plan(t, look.faces, format, .Fly, []).at(3500.0).cam)
+    assert view.w < 360.0
+    assert view.x < 40.0 && view.right() > 340.0
+}
+
 test "a caption draws what Lens has no letters for from the take" {
     let look = Look.new(.Dark)
     let t = example_take()

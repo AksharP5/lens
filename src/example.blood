@@ -58,7 +58,7 @@ priv fn Stage.name(mut s: Stage, id: str) -> u32 {
 
 priv fn Stage.put(mut s: Stage, name: str, role: Role, tone: Tone, x: f64, y: f64, w: f64, h: f64, size: f64, text: str) {
     let id = s.name(name)
-    s.take.elements.push(Element { id, rect: Rect { x, y: y + s.rise, w, h }, text: text.clone(), role, tone, size })
+    s.take.elements.push(Element { id, rect: Rect { x, y: y + s.rise, w, h }, text: text.clone(), role, tone, size, align: .Left })
 }
 
 priv fn put_side(mut s: Stage) {
