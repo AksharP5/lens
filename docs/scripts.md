@@ -12,6 +12,8 @@ export default async ({ page, caption }) => {
 }
 ```
 
+`lens film demo.js` writes `demo.mp4`. `-o` picks another name or another kind of file.
+
 You don't need waits, zooms or pointer moves. Lens glides the pointer to each target, types letter by letter, waits for the page to settle, and stays long enough to read what changed.
 
 ## What the script gets
@@ -70,7 +72,7 @@ For an app that has no small layout, frame the desktop version for a phone inste
 
 ## When something is wrong
 
-Lens prints Playwright's error with the line of your script, and exits with status 1. It doesn't touch the clip from last time.
+Lens prints Playwright's error with the line of your script, and exits with status 1. It checks for ffmpeg and for the folder you are writing to before it opens the browser. It doesn't touch the clip from last time.
 
 ```console
 $ lens film demo.js -o demo.mp4

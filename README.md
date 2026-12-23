@@ -54,7 +54,7 @@ Then, in the project you want to film, with `lens` on your `PATH`:
 ```sh
 npm install -D playwright
 npx playwright install chromium
-lens film demo.js -o demo.mp4
+lens film demo.js
 ```
 
 [Demo scripts](docs/scripts.md) covers logins, sliders, dragging, setup off camera and what can't be filmed. [examples/tracker](examples/tracker/demo.ts) is the script behind the clip above.

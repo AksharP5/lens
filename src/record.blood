@@ -7,6 +7,17 @@ namespace lens
 const TAKE_FILE: str = "take.json"
 const RECORDER_FILE: str = "recorder.ts"
 
+/// Runs the recorder, or says why an older Node can't.
+const START: str = r#"
+const [major, minor] = process.versions.node.split(".").map(Number)
+if (major < 22 || major === 22 && minor < 18) {
+  console.error("Lens needs Node 22.18 or newer, and this is " + process.versions.node)
+  process.exit(1)
+}
+process.removeAllListeners("warning") // Some versions warn about running TypeScript.
+import(require("node:url").pathToFileURL(process.argv[1]))
+"#
+
 /// What to record, and with what.
 pub struct Shoot { pub script: str, pub url: Option<str>, pub w: u64, pub h: u64, pub phone: bool, pub before: bool, pub browser: Option<str> }
 
@@ -29,7 +40,7 @@ pub fn record(s: Shoot, dir: str) -> str needs { std.sys.Fs, std.sys.Process } f
     let recorder = std.path.join(dir, RECORDER_FILE)
     std.sys.Fs.write_atomic(recorder, std.bytes.of_str(RECORDER).view_of())?
     let cmd = std.sys.command("node")
-    for a in ["--disable-warning=ExperimentalWarning", recorder.clone(), s.options(dir)] { std.sys.arg(mut cmd, a) }
+    for a in ["-e", START, recorder.clone(), s.options(dir)] { std.sys.arg(mut cmd, a) }
     let options = std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, ..std.sys.SpawnOptions.piped() }
     let child = std.sys.spawn_io(cmd, options) catch {
         e => fail Fault { msg: if e.kind is .NotFound { "node isn't on your PATH, and Lens needs 22.18 or newer to run ${s.script}" } else { "couldn't start node: ${e.kind.message()}" } },

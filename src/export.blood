@@ -17,7 +17,14 @@ priv fn codec(path: str) -> Vec<str> fails { Fault } {
 }
 
 /// Fails now rather than after a recording, if `path` isn't something Lens can write.
-pub fn check_output(path: str) fails { Fault } { let _ = codec(path)? }
+pub fn check_output(path: str) needs { std.sys.Fs, std.sys.Process } fails { Fault, std.sys.IoError } {
+    let _ = codec(path)?
+    let dir = std.path.parent(path) catch { std.NotFound => "" }
+    if !dir.is_empty() && !std.sys.Fs.exists(dir)? { fail Fault { msg: "$path: there is no folder $dir" } }
+    let probe = std.sys.command("ffmpeg")
+    std.sys.arg(mut probe, "-version")
+    let _ = std.sys.Process.run_status(probe) catch { e => fail no_ffmpeg(e, "ffmpeg") }
+}
 
 /// How long the music takes to fade away at the end of a clip.
 const FADE_S: f64 = 1.2
