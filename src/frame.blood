@@ -11,6 +11,9 @@ pub struct Format {
     pub safe: Rect
     /// The smallest comfortable type, in output pixels.
     pub legible: f64
+    /// The top and bottom of the room for a whole window, clear of the caption, as fractions of the picture.
+    pub top: f64
+    pub floor: f64
 }
 
 /// A framing fixed by hand: these boxes, this zoom, or both. Zoom 1 fits the whole scene.
@@ -26,10 +29,10 @@ pub fn Format.of(w: u64, h: u64, fps: u64, captions: bool) -> Format {
     if h > w {
         // Phone apps draw their own controls over the top and the bottom.
         let safe = Rect { x: 0.055, y: 0.12, w: 0.89, h: 0.70 - band }
-        return Format { w, h, fps, safe, legible: short * 0.036 }
+        return Format { w, h, fps, safe, legible: short * 0.036, top: 0.035, floor: if captions { 0.742 } else { 0.965 } }
     }
     let safe = Rect { x: 0.05, y: 0.07, w: 0.90, h: 0.86 - band }
-    Format { w, h, fps, safe, legible: short * 0.030 }
+    Format { w, h, fps, safe, legible: short * 0.030, top: 0.035, floor: if captions { 0.87 } else { 0.965 } }
 }
 
 /// How much of the safe area a target may fill before it feels cramped.
@@ -44,7 +47,14 @@ pub fn Format.scale(f: Format, cam: Camera) -> f64 { f.w.to_f64() / cam.w }
 
 /// The scale at which all of `scene` fits, with a margin.
 priv fn Format.wide_scale(f: Format, scene: Rect) -> f64 {
-    (f.w.to_f64() / scene.w).min(f.h.to_f64() / scene.h) * 0.93
+    (f.w.to_f64() * 0.93 / scene.w).min(f.h.to_f64() * (f.floor - f.top) / scene.h)
+}
+
+/// How far below the picture's middle a whole window sits, as a fraction of the picture. It only makes
+/// way for the caption as far as it has to.
+priv fn Format.drop(f: Format, scene: Rect, k: f64) -> f64 {
+    let half = scene.h * k / f.h.to_f64() * 0.5
+    (f.floor - half - 0.5).min(0.0).max(f.top + half - 0.5)
 }
 
 /// How close `cam` stands, where 1 fits the whole scene. Edit files use the same unit.
@@ -62,8 +72,9 @@ pub fn Format.reading_scale(f: Format, size: f64) -> f64 {
 }
 
 /// The middle of one axis of the view, `span` CSS pixels long with its safe part from `a` to `b` (as
-/// fractions): centred on `full` as far as `core` and the edges of the scene allow.
-priv fn settle(core0: f64, core1: f64, full0: f64, full1: f64, span: f64, a: f64, b: f64, edge: f64) -> f64 {
+/// fractions): centred on `full` as far as `core` and the edges of the scene allow. A scene that is
+/// smaller than the view sits `drop` below its middle.
+priv fn settle(core0: f64, core1: f64, full0: f64, full1: f64, span: f64, a: f64, b: f64, edge: f64, drop: f64) -> f64 {
     // `off` is how far the safe area's middle sits from the view's.
     let off = ((a + b) * 0.5 - 0.5) * span
     let gap = (((b - a) * span - (core1 - core0)) * 0.5).max(0.0) * 0.55
@@ -75,7 +86,7 @@ priv fn settle(core0: f64, core1: f64, full0: f64, full1: f64, span: f64, a: f64
     let slack = PEEK * span
     let low = span * 0.5 - slack
     let high = edge - span * 0.5 + slack
-    let held = if low <= high { at.clamp(low, high) } else { edge * 0.5 }
+    let held = if low <= high { at.clamp(low, high) } else { edge * 0.5 - drop * span }
     let (tight0, tight1) = (core1 - b * span + span * 0.5, core0 - a * span + span * 0.5)
     if tight0 <= tight1 { held.clamp(tight0, tight1) } else { (core0 + core1) * 0.5 - off }
 }
@@ -85,7 +96,8 @@ priv fn settle(core0: f64, core1: f64, full0: f64, full1: f64, span: f64, a: f64
 pub fn Format.frame(f: Format, scene: Rect, full: Rect, core: Rect, size: f64, ease: f64, pin: Option<Pin>) -> Camera {
     let wide = f.wide_scale(scene)
     if core == scene && pin is .None {
-        return Camera { x: scene.w * 0.5, y: scene.h * 0.5, w: f.w.to_f64() / wide }
+        let h = f.h.to_f64() / wide
+        return Camera { x: scene.w * 0.5, y: scene.h * 0.5 - f.drop(scene, wide) * h, w: f.w.to_f64() / wide }
     }
     let k = f.reading_scale(size)
     // Prefer showing the whole target, if it still reads; crop to the core only when it wouldn't.
@@ -97,8 +109,8 @@ pub fn Format.frame(f: Format, scene: Rect, full: Rect, core: Rect, size: f64, e
     let h = f.h.to_f64() / k
     let s = f.safe
     Camera {
-        x: settle(core.x, core.right(), full.x, full.right(), w, s.x, s.right(), scene.w),
-        y: settle(core.y, core.bottom(), full.y, full.bottom(), h, s.y, s.bottom(), scene.h),
+        x: settle(core.x, core.right(), full.x, full.right(), w, s.x, s.right(), scene.w, 0.0),
+        y: settle(core.y, core.bottom(), full.y, full.bottom(), h, s.y, s.bottom(), scene.h, f.drop(scene, k)),
         w,
     }
 }

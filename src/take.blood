@@ -62,6 +62,8 @@ pub struct Take {
     pub snapshots: Vec<Snapshot>
     pub cues: Vec<Cue>
     pub cursor: Vec<Sample>
+    /// The pointer is a finger on a phone.
+    pub touch: bool
     /// Footage recorded with the take, without a pointer in it. A path from the take's own folder, or "".
     pub video: str
     /// When each picture in `video` begins, if it says. Without this the video plays at its own pace.

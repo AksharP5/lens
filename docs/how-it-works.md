@@ -4,7 +4,7 @@ Lens has the whole take before it plans anything. So it can do what a live curso
 
 ## 1. Record
 
-`lens film` runs your script with the Playwright in your project. The recorder steps in between the script and Playwright's actions. Before each one it scrolls the target into view if it has to and moves the pointer there along a slight arc. Then it lets Playwright do the action, and waits for the page to stop loading and moving.
+`lens film` runs your script with the Playwright in your project. The recorder steps in between the script and Playwright's actions. Before each one it scrolls the target into view if it has to and moves the pointer there along a slight arc. Then it lets Playwright do the action, and waits for the page to stop loading and moving. It holds there for as long as the change takes to read, less if the next action is part of what just appeared, like picking from a menu.
 
 Three things are written down as this happens. Chromium sends a picture each time the page changes, at twice the window's resolution. The recorder lists the text and controls on screen about ten times a second. It also marks each action, and compares the page before and after to find what changed. That change becomes something for the camera to show.
 

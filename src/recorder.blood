@@ -15,7 +15,7 @@ import { performance } from "node:perf_hooks"
 import { pathToFileURL } from "node:url"
 import type { BrowserContext, BrowserContextOptions, BrowserType, CDPSession, Frame, Locator, Page } from "playwright"
 
-type Options = { script: string; out: string; url?: string; width: number; height: number; browser?: string }
+type Options = { script: string; out: string; url?: string; width: number; height: number; phone?: boolean; browser?: string }
 type Box = { x: number; y: number; w: number; h: number }
 type Element = Box & { id: string; text?: string; role?: string; size?: number }
 type Seen = { at: number; elements: Element[] }
@@ -32,18 +32,26 @@ export type Demo = {
   look: (target: Locator, options?: { holdMs?: number }) => Promise<void>
   /** Runs setup the viewer shouldn't see, then cuts back in. */
   offCamera: <T>(work: () => Promise<T>) => Promise<T>
+  /** Whether this is the phone version, for the steps that differ there. */
+  phone: boolean
 }
 
-const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, Math.max(ms, 0)))
 const now = () => performance.timeOrigin + performance.now()
 
 /** Subtitle speed, within reason. The planner allows the same. */
 const readingMs = (chars: number) => Math.min(500 + chars * 55, 2400)
 
 const OPENING_MS = 1100
-const CLOSING_MS = 1500
-/** After an action, so its effect is seen before the pointer leaves. */
+const CLOSING_MS = 700
+/** How long the effect of an action needs, before what there is to read in it. */
 const LINGER_MS = 850
+/** How long it needs when the next action is part of it, like picking from the menu that just opened. */
+const BRISK_MS = 380
+/** The pointer takes this long to get anywhere, and nobody has to wait for it to have left. */
+const HEAD_START_MS = 250
+/** A finger is seen this long before it touches. */
+const REACH_MS = 330
 const QUIET_MS = 220
 /** How long to wait for a page that keeps moving, like a playing video, and for one that is loading. */
 const RESTLESS_MS = 1200
@@ -186,6 +194,7 @@ class Footage {
 
   constructor(dir: string) { this.dir = dir }
 
+  /** Pictures up to `width` by `height` real pixels. */
   async start(cdp: CDPSession, width: number, height: number) {
     await mkdir(this.dir, { recursive: true })
     cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
@@ -195,7 +204,7 @@ class Footage {
       this.shots.push({ at: this.lastAt, file })
       this.writes.push(writeFile(join(this.dir, file), Buffer.from(data, "base64")))
     })
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, maxWidth: width * 2, maxHeight: height * 2 })
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, maxWidth: width, maxHeight: height })
   }
 
   finish() { return Promise.all(this.writes) }
@@ -232,24 +241,28 @@ class Director {
   private readonly page: Page
   private readonly footage: Footage
   private readonly size: { width: number; height: number }
-  private readonly requests = new Set<unknown>()
+  private readonly touch: boolean
+  private readonly requests = new Map<unknown, number>()
   private readonly regions: (Element & { from: number; to: number })[] = []
   private pointer: Point
   private down = false
   private label: string | undefined
   private count = 0
   private sampling = true
+  /** What was last shown, and how long it needs. */
+  private owed: { from: number; long: number; box?: Box } = { from: 0, long: 0 }
   readonly clock = new Clock()
   readonly seen: Seen[] = []
   readonly cues: Cue[] = []
   readonly path: (Point & { at: number })[] = []
 
-  constructor(page: Page, footage: Footage, size: { width: number; height: number }) {
+  constructor(page: Page, footage: Footage, size: { width: number; height: number }, touch: boolean) {
+    this.touch = touch
     this.page = page
     this.footage = footage
     this.size = size
     this.pointer = { x: size.width * 0.8, y: size.height * 0.88 }
-    page.on("request", (r) => { if (["document", "xhr", "fetch", "script", "stylesheet"].includes(r.resourceType())) this.requests.add(r) })
+    page.on("request", (r) => { if (["document", "xhr", "fetch", "script", "stylesheet"].includes(r.resourceType())) this.requests.set(r, now()) })
     page.on("requestfinished", (r) => this.requests.delete(r))
     page.on("requestfailed", (r) => this.requests.delete(r))
   }
@@ -260,11 +273,12 @@ class Director {
     await this.begin()
     const { id, chars } = await this.find(target)
     this.cue("look", id, holdMs)
-    await sleep(holdMs ?? readingMs(chars) + 900)
+    this.owe(holdMs ?? readingMs(chars) + 900)
   }
 
   offCamera = async <T>(work: () => Promise<T>): Promise<T> => {
     const back = this.clock.rolling
+    if (back) await this.rest()
     this.clock.cut()
     const paced = this.paced
     this.paced = false
@@ -286,7 +300,7 @@ class Director {
 
   async finish() {
     await this.begin()
-    await this.settle()
+    await this.rest()
     await sleep(CLOSING_MS)
     this.clock.cut()
     this.sampling = false
@@ -296,10 +310,19 @@ class Director {
   private async begin() {
     if (this.clock.rolls.length) return
     await this.settle()
-    await this.originals.move.call(this.page.mouse, this.pointer.x, this.pointer.y)
-    this.path.push({ at: now(), ...this.pointer })
+    if (!this.touch) await this.point(this.pointer)
     this.clock.roll()
     await sleep(OPENING_MS)
+  }
+
+  /** Gives the viewer `long` from now, before anything else happens. `box` is where they are looking. */
+  private owe(long: number, box?: Box) { this.owed = { from: now(), long, box } }
+
+  /** Waits until the last thing shown has been taken in, which is sooner when `next` is part of it. */
+  private async rest(next?: Box) {
+    const { from, long, box } = this.owed
+    const part = next && box && apart(next, box) < 40
+    await sleep(from + (part ? Math.min(long, BRISK_MS) : next ? long - HEAD_START_MS : long) - now())
   }
 
   private async see(): Promise<Element[]> {
@@ -308,12 +331,13 @@ class Director {
     return elements
   }
 
-  /** Waits for the page to stop loading and moving. */
-  private async settle() {
+  /** Waits for the page to stop moving, and for whatever it began to load after `since`. */
+  private async settle(since = 0) {
     const start = now()
     while (now() - start < PATIENCE_MS) {
       const quiet = now() - Math.max(this.footage.lastAt, start)
-      if (!this.requests.size && (quiet >= QUIET_MS || now() - start > RESTLESS_MS)) return
+      const loading = [...this.requests.values()].some((at) => at >= since)
+      if (!loading && (quiet >= QUIET_MS || now() - start > RESTLESS_MS)) return
       await sleep(30)
     }
     this.requests.clear() // Whatever is still open is a stream.
@@ -336,7 +360,7 @@ class Director {
   /** Brings `target` into view and says where it is. */
   private async find(target: Locator): Promise<{ id: string; box: Box; chars: number }> {
     await target.waitFor({ state: "visible" })
-    const moving = await target.evaluate((el) => {
+    const inView = () => target.evaluate((el) => {
       const r = el.getBoundingClientRect()
       let [left, top, right, bottom] = [Math.max(r.left, 0), Math.max(r.top, 0), Math.min(r.right, innerWidth), Math.min(r.bottom, innerHeight)]
       let [wide, tall] = [Math.min(r.width, innerWidth), Math.min(r.height, innerHeight)]
@@ -348,14 +372,19 @@ class Director {
       }
       // What fits should show whole. What can't fit is fine as it is, and scrolling it would shift the app.
       const enough = r.width <= wide && r.height <= tall ? 0.97 : 0.5
-      if (Math.max(right - left, 0) * Math.max(bottom - top, 0) >= wide * tall * enough) return false
-      el.scrollIntoView({ block: r.height > tall ? "start" : "center", inline: "nearest", behavior: "smooth" })
-      return true
+      return Math.max(right - left, 0) * Math.max(bottom - top, 0) >= wide * tall * enough
     })
-    if (moving) { await sleep(120); await this.settle() }
+    if (!await inView()) {
+      await this.rest()
+      await target.evaluate((el) => el.scrollIntoView({ block: el.getBoundingClientRect().height > innerHeight ? "start" : "center", inline: "nearest", behavior: "smooth" }))
+      await sleep(120)
+      await this.settle()
+      this.owe(0)
+    }
     const found = await target.boundingBox()
     if (!found) throw new Error(`${target} has no box on screen`)
     const box = { x: found.x, y: found.y, w: found.width, h: found.height }
+    await this.rest(box)
     const mine = await target.evaluate((el) => el.ownerDocument.defaultView === window.top)
     if (mine) {
       const { asked, elements, at } = await target.evaluate(survey)
@@ -366,8 +395,14 @@ class Director {
   }
 
   /** Moves the pointer along a slight arc, fast in the middle, in about the time a hand takes. */
-  async glide(to: Point, across = 40) {
+  async glide(to: Point, across = 40, held = false) {
     const from = this.pointer
+    // A finger that isn't touching isn't seen, so it has no way to go.
+    if (this.touch && !held) {
+      this.path.push({ at: now() - 1, ...from })
+      await this.point(to)
+      return sleep(REACH_MS)
+    }
     const [dx, dy] = [to.x - from.x, to.y - from.y]
     const far = Math.hypot(dx, dy)
     if (far >= 1) {
@@ -409,12 +444,14 @@ class Director {
     this.cue(action, id)
     const start = now()
     const result = await work()
-    await this.settle()
+    // A finger lifts off, and leaves nothing hovered.
+    if (this.touch) await this.originals.move.call(this.page.mouse, -1, -1)
+    await this.settle(start)
     const after = await this.see().catch(() => before)
     const drop = (list: Element[]) => list.filter((e) => e.id !== id)
     const news = changed(drop(before), drop(after))
     if (!news) {
-      await sleep(Math.max(LINGER_MS + holdMs - (now() - start), QUIET_MS))
+      this.owe(Math.max(LINGER_MS + holdMs - (now() - start), QUIET_MS), after.find((e) => e.id === id))
       return result
     }
     // Let the click land before attention moves on.
@@ -428,7 +465,7 @@ class Director {
     // A change beside the target is already in view; one elsewhere takes the eye and the camera a moment to reach.
     const target = after.find((e) => e.id === id) ?? before.find((e) => e.id === id)
     const beside = target && !all && apart(target, news.box) < 90
-    await sleep(LINGER_MS + Math.max(holdMs, beside ? 250 : readingMs(Math.min(news.chars, 16))))
+    this.owe(LINGER_MS + Math.max(holdMs, beside ? 250 : readingMs(Math.min(news.chars, 16))), all ? undefined : news.box)
     return result
   }
 
@@ -537,7 +574,7 @@ class Director {
       return this.follow("click", drag, async () => {
         await mouse.down()
         await sleep(120)
-        await this.glide(end)
+        await this.glide(end, 40, true)
         await sleep(120)
         await mouse.up()
       })
@@ -551,7 +588,8 @@ class Director {
         await this.begin()
         // With the button down the script is drawing, and its path is the point.
         if (this.down && !options?.steps) return this.point({ x, y })
-        await this.glide({ x, y })
+        if (!this.down) await this.rest({ x, y, w: 0, h: 0 })
+        await this.glide({ x, y }, 40, this.down)
       })
     }
     mouse.down = async (options) => {
@@ -567,11 +605,12 @@ class Director {
     mouse.click = async (x, y, options) => {
       await mouse.move(x, y)
       for (let i = 0; i < (options?.clickCount ?? 1); i++) { await mouse.down(options); await mouse.up(options) }
-      if (this.paced) { await this.settle(); await sleep(LINGER_MS) }
+      if (this.paced) { await this.settle(); this.owe(LINGER_MS) }
     }
     mouse.wheel = async (dx, dy) => {
       if (!this.paced) return wheel.call(mouse, dx, dy)
       await this.begin()
+      await this.rest()
       const steps = Math.max(8, Math.min(48, Math.round(Math.hypot(dx, dy) / 24)))
       let done = 0
       for (let i = 1; i <= steps; i++) {
@@ -588,6 +627,7 @@ class Director {
       if (!this.paced) return press.call(keyboard, key, options)
       await this.quietly(async () => {
         await this.begin()
+        await this.rest()
         await this.follow("look", PAGE_ID, () => press.call(keyboard, key, options))
       })
     }
@@ -633,7 +673,7 @@ class Director {
     if (frames[0]) frames[0].tMs = 0
     const durationMs = ms(this.clock.length)
     return {
-      version: 1, width, height, durationMs, video, pictures: pictures.map(ms), frames,
+      version: 1, width, height, durationMs, pointer: this.touch ? "touch" : undefined, video, pictures: pictures.map(ms), frames,
       cues: this.clock.during(this.cues).map(({ at, ...c }) => ({ tMs: ms(at), ...c, holdMs: c.holdMs === undefined ? undefined : ms(c.holdMs) })),
       cursor: this.clock.place(this.path).map(({ at, x, y }) => ({ tMs: ms(at), x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 })),
     }
@@ -641,7 +681,7 @@ class Director {
 }
 
 /** Playwright from the script's project, whichever package it comes in. */
-function playwright(script: string): { chromium: BrowserType } {
+function playwright(script: string): { chromium: BrowserType; devices: Record<string, { userAgent: string }> } {
   const require = createRequire(script)
   for (const name of ["playwright", "playwright-core", "@playwright/test"]) {
     try { return require(name) } catch (e) { if ((e as { code?: string }).code !== "MODULE_NOT_FOUND") throw e }
@@ -650,9 +690,9 @@ function playwright(script: string): { chromium: BrowserType } {
 }
 
 /** Playwright's own Chromium, or else one that is already on this computer. */
-async function launch(chromium: BrowserType, chosen?: string) {
+async function launch(chromium: BrowserType, density: number, chosen?: string) {
   // The picture stream ignores the page's pixel ratio, but not the screen's.
-  const args = ["--force-device-scale-factor=2", "--hide-scrollbars"]
+  const args = [`--force-device-scale-factor=${density}`, "--hide-scrollbars"]
   if (chosen) return chromium.launch({ executablePath: chosen, args })
   if (existsSync(chromium.executablePath())) return chromium.launch({ channel: "chromium", args })
   const names = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge-stable"]
@@ -662,26 +702,30 @@ async function launch(chromium: BrowserType, chosen?: string) {
   return chromium.launch({ executablePath: found, args })
 }
 
-async function record({ script, out, url, width, height, browser: chosen }: Options) {
+async function record({ script, out, url, width, height, phone = false, browser: chosen }: Options) {
   const file = resolve(script)
   if (!existsSync(file)) throw new Error(`${script} doesn't exist`)
-  const { chromium } = playwright(file)
+  const { chromium, devices } = playwright(file)
   const demo: { default?: (demo: Demo) => Promise<void>; use?: BrowserContextOptions } = await import(pathToFileURL(file).href)
   if (typeof demo.default !== "function") throw new Error(`${script} needs a default export: export default async ({ page }) => { ... }`)
 
-  const browser = await launch(chromium, chosen)
+  // A phone's window is small, and a close-up of it still has to be sharp.
+  const density = phone ? 3 : 2
+  const browser = await launch(chromium, density, chosen)
   try {
     const size = { width, height }
-    const context = await browser.newContext({ baseURL: url, ...demo.use, viewport: size, deviceScaleFactor: 2 })
+    // Not `isMobile`: it lays out a page that has no viewport tag 980 pixels wide, and shrinks it.
+    const mobile = phone ? { hasTouch: true, userAgent: devices["Pixel 7"]?.userAgent } : {}
+    const context = await browser.newContext({ baseURL: url, ...mobile, ...demo.use, viewport: size, deviceScaleFactor: density })
     const page = await context.newPage()
     const footage = new Footage(join(out, "frames"))
-    const director = new Director(page, footage, size)
-    await footage.start(await context.newCDPSession(page), width, height)
+    const director = new Director(page, footage, size, phone)
+    await footage.start(await context.newCDPSession(page), width * density, height * density)
     director.direct()
     const sampling = director.sample()
     if (url) await page.goto(url)
     const { caption, look, offCamera } = director
-    await demo.default({ page, context, caption, look, offCamera })
+    await demo.default({ page, context, caption, look, offCamera, phone })
     await director.finish()
     await sampling
     await footage.finish()

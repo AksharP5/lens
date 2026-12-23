@@ -141,6 +141,7 @@ priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, F
         else if key == "width" { t.width = read_len(mut p)? }
         else if key == "height" { t.height = read_len(mut p)? }
         else if key == "durationMs" { t.duration_ms = p.read_u64()? }
+        else if key == "pointer" && p.peek_kind()? is .Str { t.touch = p.read_str()? == "touch" }
         else if key == "video" && p.peek_kind()? is .Str { t.video = p.read_str()? }
         else if key == "pictures" && p.peek_kind()? is .Array {
             p.enter_array()?
@@ -163,7 +164,7 @@ priv fn read_body(text: [u8], mut t: Take, mut n: Names) fails { std.json.Bad, F
 /// Reads a take. A failure names the frame or the element at fault.
 pub fn read_take(text: [u8]) -> Take fails { Fault } {
     let t = Take {
-        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [], video: "", pictures: [],
+        width: 0.0, height: 0.0, duration_ms: 0, names: [], elements: [], snapshots: [], cues: [], cursor: [], touch: false, video: "", pictures: [],
     }
     let n = Names { ids: Map.new(), list: [] }
     try { read_body(text, mut t, mut n)? } catch {

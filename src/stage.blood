@@ -241,19 +241,74 @@ priv const PRESS: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.25 }
 priv const RIPPLE_MS: f64 = 520.0
 pub const CARET_MS: f64 = 530.0
 
+priv const HIDE_MS: f64 = 180.0
+/// How far the pointer moves, in CSS pixels, before it counts as being used again.
+priv const STIR: f64 = 12.0
+/// A pause this long between samples ends a drag.
+priv const REST_MS: f64 = 250.0
+
+/// The index of the first cursor sample after `ms`.
+priv fn Take.sample_after(t: Take, ms: f64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, t.cursor.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.cursor[mid].t_ms.to_f64() <= ms { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// How solid the pointer is at `ms`. An arrow makes way for typing until it is moved again. A finger is
+/// only there while it touches.
+pub fn Take.pointer_alpha(t: Take, ms: f64) -> f64 {
+    if t.touch {
+        let best: f64 = 0.0
+        for c in t.cues {
+            let at = c.t_ms.to_f64()
+            if !(c.action is .Click) || ms < at - 260.0 || ms > at + 20000.0 { continue }
+            let last = at
+            for i in t.sample_after(at)..t.cursor.len() {
+                let next = t.cursor[i].t_ms.to_f64()
+                if next - last > REST_MS { break }
+                last = next
+            }
+            best = best.max(((ms - at + 260.0) / HIDE_MS).min((last + 420.0 - ms) / HIDE_MS).clamp(0.0, 1.0))
+        }
+        return best
+    }
+    let typed: Option<f64> = .None
+    for c in t.cues { if c.action is .Type && c.t_ms.to_f64() <= ms { typed = .Some(c.t_ms.to_f64()) } }
+    let at = typed ?? return 1.0
+    let from = t.cursor_at(at) ?? return 0.0
+    let gone = ((ms - at) / HIDE_MS).min(1.0)
+    for i in t.sample_after(at)..t.cursor.len() {
+        let s = t.cursor[i]
+        let since = ms - s.t_ms.to_f64()
+        if since < 0.0 { break }
+        if (s.at.x - from.x).abs() + (s.at.y - from.y).abs() > STIR { return (1.0 - gone).max((since / 120.0).min(1.0)) }
+    }
+    1.0 - gone
+}
+
 /// The pixels the pointer and its ripple can touch at `ms`.
 pub fn Take.pointer_patch(t: Take, pane: Pane, cam: Camera, ms: f64) -> Option<Patch> {
+    if t.pointer_alpha(ms) <= 0.0 { return .None }
     let at = t.pointer(ms)?
     let e = eye(cam, pane)
     let near = t.cues.any({ c => c.action is .Click && ms >= c.t_ms.to_f64() && ms < c.t_ms.to_f64() + RIPPLE_MS })
-    let r = (if near { 32.0 } else { 6.0 }) * e.k
+    let r = (if near || t.touch { 32.0 } else { 6.0 }) * e.k
     let (x, y) = (e.x + at.x * e.k, e.y + at.y * e.k)
     let b = Box4 { x0: x - r, y0: y - r, x1: x + r.max(20.0 * e.k), y1: y + r.max(29.0 * e.k) }
     let p = b.patch(pane.patch())
     if p.x1 <= p.x0 || p.y1 <= p.y0 { .None } else { .Some(p) }
 }
 
+priv fn Canvas.disc(mut c: Canvas, x: f64, y: f64, r: f64, color: Ink) {
+    c.fill(Box4 { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, r, color)
+}
+
 pub fn Canvas.pointer(mut c: Canvas, look: Look, eye: Eye, t: Take, ms: f64) {
+    let a = t.pointer_alpha(ms)
+    if a <= 0.0 { return }
     let at = t.pointer(ms) ?? return
     let k = eye.k
     let x = eye.x + at.x * k
@@ -265,7 +320,7 @@ pub fn Canvas.pointer(mut c: Canvas, look: Look, eye: Eye, t: Take, ms: f64) {
         if since >= 0.0 && since < RIPPLE_MS {
             let u = since / RIPPLE_MS
             let r = (6.0 + 24.0 * motion.ease_at(motion.Ease.snap(), u.to_f32()).to_f64()) * k
-            c.fill(Box4 { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, r, ink(look.palette.accent).at(0.30 * (1.0 - u) * (1.0 - u)))
+            c.disc(x, y, r, ink(look.palette.accent).at(0.30 * a * (1.0 - u) * (1.0 - u)))
         }
         if since > -90.0 && since < 600.0 {
             let down = if since < 0.0 { (since + 90.0) / 90.0 } else {
@@ -274,10 +329,17 @@ pub fn Canvas.pointer(mut c: Canvas, look: Look, eye: Eye, t: Take, ms: f64) {
             grow = 1.0 - 0.18 * down
         }
     }
+    if t.touch {
+        let r = 18.0 * k * grow
+        for far in [5.0f64, 3.5, 2.0, 0.8] { c.disc(x, y, r + far * k, ink(0).at(0.045 * a)) }
+        c.disc(x, y, r, ink(0x5A606B).at(0.40 * a))
+        c.ring(Box4 { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, r, 1.6 * k, ink(0xFFFFFF).at(0.95 * a))
+        return
+    }
     let s = 1.25 * k * grow
-    c.outline(look.arrow_edge, Box4 { x0: -1.3, y0: -3.1, x1: 14.4, y1: 20.1 }, s, x, y + 1.6 * k, ink(0).at(0.22))
-    c.outline(look.arrow_edge, Box4 { x0: -1.3, y0: -3.1, x1: 14.4, y1: 20.1 }, s, x, y, ink(0xFFFFFF))
-    c.outline(look.arrow, Box4 { x0: 0.0, y0: 0.0, x1: 11.3, y1: 18.4 }, s, x, y, ink(0x101114))
+    c.outline(look.arrow_edge, Box4 { x0: -1.3, y0: -3.1, x1: 14.4, y1: 20.1 }, s, x, y + 1.6 * k, ink(0).at(0.22 * a))
+    c.outline(look.arrow_edge, Box4 { x0: -1.3, y0: -3.1, x1: 14.4, y1: 20.1 }, s, x, y, ink(0xFFFFFF).at(a))
+    c.outline(look.arrow, Box4 { x0: 0.0, y0: 0.0, x1: 11.3, y1: 18.4 }, s, x, y, ink(0x101114).at(a))
 }
 
 priv fn channels(rgb: u32) -> [f32; 3] { [((rgb >> 16) & 255).to_f32(), ((rgb >> 8) & 255).to_f32(), (rgb & 255).to_f32()] }

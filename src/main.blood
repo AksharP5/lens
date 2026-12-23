@@ -39,7 +39,7 @@ enum Lens {
         script: str,
         @cli.Command(short: "o", value_name: "FILE", help: "Where to write: .mp4, .mov, .webm, .webp or .gif")
         output: Option<str>,
-        @cli.Command(value_name: "FILE", help: "Film it again for a phone, 1080x1920, into this file")
+        @cli.Command(value_name: "FILE", help: "Run it again in a phone's window and film that, 1080x1920, into this file")
         phone: Option<str>,
         @cli.Command(value_name: "URL", help: "Open this page first, and resolve the script's paths from it")
         url: Option<str>,
@@ -250,21 +250,15 @@ fn scratch() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Cl
     dir
 }
 
-/// Films a recorded take into each file asked for.
-fn develop(path: str, output: Option<str>, phone: Option<str>, framing: Framing, light: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
-    let styling = Styling { light, video: .None }
-    if output is .Some(file) {
-        let t = open_take(path)?
-        let edits = open_edits(framing.edits, t)?
-        render(move t, styling, framing, edits, file)?
-        say("$file\n")?
-    }
-    if phone is .Some(file) {
-        let t = open_take(path)?
-        let edits = open_edits(framing.edits, t)?
-        render(move t, styling, Framing { size: .None, portrait: true, ..framing.clone() }, edits, file)?
-        say("$file\n")?
-    }
+/// A phone's window under its browser's bars, in CSS pixels.
+const PHONE: (u64, u64) = (390, 620)
+
+/// Films a recorded take into `file`.
+fn develop(path: str, file: str, framing: Framing, light: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let t = open_take(path)?
+    let edits = open_edits(framing.edits, t)?
+    render(move t, Styling { light, video: .None }, framing, edits, file)?
+    say("$file\n")?
 }
 
 fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Fault, std.sys.IoError, image.Error } {
@@ -279,7 +273,16 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             let dir = keep ?? scratch()?
             let wrong: Option<Fault> = .None
             try {
-                develop(record(Shoot { script: script.clone(), url: url.clone(), w, h, browser: browser.clone() }, dir)?, output, phone, framing, light)?
+                if output.is_some() || phone.is_none() {
+                    let path = record(Shoot { script: script.clone(), url: url.clone(), w, h, phone: false, browser: browser.clone() }, dir)?
+                    if output is .Some(file) { develop(path, file, framing, light)? }
+                }
+                if phone is .Some(file) {
+                    let inner = std.path.join(dir, "phone")
+                    std.sys.Fs.make_dir_all(inner)?
+                    let path = record(Shoot { script: script.clone(), url: url.clone(), w: PHONE.0, h: PHONE.1, phone: true, browser: browser.clone() }, inner)?
+                    develop(path, file, Framing { size: .None, portrait: true, ..framing.clone() }, light)?
+                }
             } catch {
                 Fault { msg } => { wrong = .Some(Fault { msg }) }
                 std.sys.IoError { kind, path } => { wrong = .Some(Fault { msg: "$path: ${kind.message()}" }) }
