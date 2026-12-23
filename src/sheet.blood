@@ -175,6 +175,33 @@ pub fn abreast(takes: [Take], look: Look, light: bool, fps: u64, how: Motion, ca
     Pair { sheet, feeds, w: wide, h: LABELS + h + if captions { CAPTIONS } else { EDGE } }
 }
 
+/// One shot on a page of them, as it looks at `ms`.
+@derive(Copy)
+pub struct Cell { pub pane: Pane, pub ms: f64 }
+
+/// A page with every shot of a plan, to check a clip without playing it.
+pub struct Page { pub sheet: Sheet, pub cells: Vec<Cell>, pub w: u64, pub h: u64 }
+
+pub fn Page.new(t: Take, p: Plan) -> Page {
+    let across: u64 = if p.format.portrait() { 5 } else { 3 }
+    let w = (SHEET_W - EDGE * (across + 1)) / across / 2 * 2
+    let h = w * p.format.h / p.format.w / 2 * 2
+    let sheet = Sheet.new()
+    let cells: Vec<Cell> = []
+    for s in p.shots {
+        let n = cells.len()
+        let pane = Pane { x: EDGE + n % across * (w + EDGE), y: LABELS + n / across * (h + LABELS), w, h }
+        sheet.note(pane.x.to_f64() + 2.0, pane.y.to_f64() - 16.0, 22.0, .Semibold, false, "${tenths(s.arrive_ms / 1000.0)} to ${tenths(s.leave_ms / 1000.0)} s, ${tenths(p.format.zoom(t.scene(), s.cam))}x")
+        let last = s.arrive_ms
+        for c in t.cues {
+            let at = c.t_ms.to_f64()
+            if at >= s.arrive_ms - 50.0 && at <= s.leave_ms { last = at }
+        }
+        cells.push(Cell { pane, ms: (last + 800.0).min(s.leave_ms - 20.0).max(s.arrive_ms) })
+    }
+    Page { sheet, w: SHEET_W, h: (cells.len() + across - 1) / across * (h + LABELS) + EDGE, cells }
+}
+
 /// Draws the parts of a sheet that never change.
 pub fn Canvas.sheet(mut c: Canvas, look: Look, s: Sheet) {
     let all = Patch { x0: 0, y0: 0, x1: c.w, y1: c.h }

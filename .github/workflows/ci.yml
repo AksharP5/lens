@@ -51,7 +51,9 @@ jobs:
           test "$(ffprobe -v error -show_entries stream=width,height,nb_frames -of csv=p=0 phone.mp4)" = 1080,1920,900
       - name: Film the example app
         run: |
-          ./lens film examples/tracker/demo.ts -o demo.mp4 --phone demo-phone.mp4
+          ./lens film examples/tracker/demo.ts -o demo.mp4 --phone demo-phone.mp4 --keep take
+          ./lens shots take/take.json -o shots.png
+          ./lens shots take/phone/take.json --portrait -o shots-phone.png
           test "$(ffprobe -v error -show_entries stream=width,height -of csv=p=0 demo-phone.mp4)" = 1080,1920
       - name: Film a change to it
         run: |
@@ -60,4 +62,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: clips
-          path: "*.mp4"
+          path: |
+            *.mp4
+            shots*.png

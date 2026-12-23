@@ -92,7 +92,10 @@ pub fn still_png(r: Reel, videos: [str], ms: f64) -> Vec<u8> needs { std.sys.Pro
         }
         rolls.push(move roll)
     }
-    let c = r.picture(rolls, i)
+    png_of(r.picture(rolls, i))?
+}
+
+priv fn png_of(c: Canvas) -> Vec<u8> fails { image.Error } {
     let pixels: Vec<u8> = Vec.with_capacity(c.px.len() * 4)
     for p in c.px {
         pixels.push(p.to_u8())
@@ -100,5 +103,45 @@ pub fn still_png(r: Reel, videos: [str], ms: f64) -> Vec<u8> needs { std.sys.Pro
         pixels.push((p >> 16).to_u8())
         pixels.push(255)
     }
-    image.png_encode(image.Image { w: r.w.to_u32(), h: r.h.to_u32(), pixels: move pixels })?
+    image.png_encode(image.Image { w: c.w.to_u32(), h: c.h.to_u32(), pixels: move pixels })?
+}
+
+/// Every shot of `p` on one page as a PNG, each soon after the last thing that happens in it.
+pub fn shots_png(t: Take, look: Look, p: Plan, footage: Footage, videos: [str], captions: bool) -> Vec<u8> needs { std.sys.Process } fails { Fault, image.Error } {
+    let page = Page.new(t, p)
+    let c = Canvas.new(page.w, page.h)
+    c.sheet(look, page.sheet)
+    let sizes: Vec<(u64, u64)> = []
+    for v in videos { sizes.push(film_size(v)?) }
+    let films: Vec<Film> = Vec.new_linear()
+    let r = Reel { look: Look.new(.Dark), takes: [t.clone()], feeds: [], w: page.w, h: page.h, fps: p.format.fps, sheet: .None, footage }
+    for n in 0..videos.len() {
+        films.push_linear(open_film(videos[n], sizes[n], r.pace(n, 0)) catch { e => {
+            films.drain_with({ move film => film.close() })
+            fail e
+        } })
+    }
+    let plate = Plate.none()
+    let read: u64 = 0
+    let missing = false
+    for cell in page.cells {
+        let cam = p.at(cell.ms).cam
+        if films.len() > 0 {
+            let want = r.picture_at(0, (cell.ms * p.format.fps.to_f64() / 1000.0).to_u64()) + 1
+            while read < want && !missing {
+                missing = !films[0].next(mut plate)
+                read += 1
+            }
+        }
+        c.scene(look, t, plate, cell.pane, cam, cell.ms)
+        if captions { c.caption(look, t, cell.pane, cell.pane.caption_spot(), cell.ms) }
+        if footage != .Whole {
+            c.clip(cell.pane.patch())
+            c.pointer(look, eye(cam, cell.pane), t, cell.ms)
+        }
+        c.round_pane(page.sheet, cell.pane)
+    }
+    films.drain_with({ move film => film.close() })
+    if missing { fail Fault { msg: "ffmpeg couldn't decode ${videos[0]}" } }
+    png_of(c)?
 }
