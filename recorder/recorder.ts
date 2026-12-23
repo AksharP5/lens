@@ -316,6 +316,8 @@ class Footage {
     cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
       cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
       const picture = { at: metadata.timestamp ? metadata.timestamp * 1000 : now(), file: `${String(this.count++).padStart(6, "0")}.jpg`, data }
+      // A busy browser can send an older picture after a newer one.
+      if (picture.at < (this.latest.get(page)?.at ?? 0)) return
       this.writes.push(writeFile(join(this.dir, picture.file), Buffer.from(data, "base64")))
       this.latest.set(page, picture)
       if (this.live === page) this.show(picture)
@@ -694,6 +696,8 @@ class Director {
 
   /** What an action at `start` changed that isn't text or a control. */
   private async repainted(start: number, target: Box | undefined, elements: Element[]): Promise<News | undefined> {
+    // On a slow computer the picture of it can take a while. The clip stays this long either way.
+    while (this.footage.lastAt <= start && now() < start + LINGER_MS) await sleep(30)
     const [early, before, after] = [start - 350, start, Infinity].map((at) => this.footage.pictureAt(at))
     if (!before || !after || before === after) return
     const box = await this.page.evaluate(repainted, { pictures: [early ?? before, before, after], target, ...this.size }).catch(() => undefined)
