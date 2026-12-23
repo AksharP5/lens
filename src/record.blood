@@ -8,11 +8,11 @@ const TAKE_FILE: str = "take.json"
 const RECORDER_FILE: str = "recorder.ts"
 
 /// What to record, and with what.
-pub struct Shoot { pub script: str, pub url: Option<str>, pub w: u64, pub h: u64, pub phone: bool, pub browser: Option<str> }
+pub struct Shoot { pub script: str, pub url: Option<str>, pub w: u64, pub h: u64, pub phone: bool, pub before: bool, pub browser: Option<str> }
 
 priv fn Shoot.options(s: Shoot, dir: str) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"width\":${s.w},\"height\":${s.h},\"phone\":${s.phone}")
+    out.push_str("{\"width\":${s.w},\"height\":${s.h},\"phone\":${s.phone},\"before\":${s.before}")
     let texts: [(str, Option<str>); 4] = [("script", .Some(s.script.clone())), ("out", .Some(dir.clone())), ("url", s.url.clone()), ("browser", s.browser.clone())]
     for (name, value) in texts {
         if value is .Some(text) {
@@ -38,7 +38,7 @@ pub fn record(s: Shoot, dir: str) -> str needs { std.sys.Fs, std.sys.Process } f
     std.sys.Fs.remove(recorder)?
     if !(done is .Code { code: 0 }) {
         // The same script often stumbles on a menu that a small window hides.
-        fail Fault { msg: if s.phone { "${s.script} didn't finish in a phone's window, ${s.w}x${s.h}. The script gets `phone`, for steps that differ there" } else { "${s.script} didn't finish, so there is nothing to film" } }
+        fail Fault { msg: if s.before { "${s.script} didn't finish on the old version. The script gets `before`, for steps that version doesn't have" } else if s.phone { "${s.script} didn't finish in a phone's window, ${s.w}x${s.h}. The script gets `phone`, for steps that differ there" } else { "${s.script} didn't finish, so there is nothing to film" } }
     }
     std.path.join(dir, TAKE_FILE)
 }

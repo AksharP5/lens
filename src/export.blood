@@ -35,61 +35,64 @@ priv fn encoder(r: Reel, path: str) -> std.sys.PipeChild needs { std.sys.Process
 }
 
 /// Renders `r` to `path`, or when `path` is `-` as uncompressed YUV4MPEG2 on standard output, which
-/// any encoder or player can read. `video` is a recording to film instead of drawing the scene.
-pub fn export(r: Reel, video: Option<str>, path: str) needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+/// any encoder or player can read. `videos` are the takes' recordings, to film instead of drawing
+/// the scene, or empty.
+pub fn export(r: Reel, videos: [str], path: str) needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     if path == "-" {
-        if video.is_some() { fail Fault { msg: "--video needs a file to write to, not -" } }
+        if !videos.is_empty() { fail Fault { msg: "--video needs a file to write to, not -" } }
         let head = "YUV4MPEG2 W${r.w} H${r.h} F${r.fps}:1 Ip A1:1 C420mpeg2 XYSCSS=420MPEG2 XCOLORRANGE=LIMITED\n"
         std.sys.Stdio.write_out(std.bytes.of_str(head).view_of())?
-        r.render({ _, _ => true }, { frame =>
+        r.render({ _, _, _ => true }, { frame =>
             std.sys.Stdio.write_out(std.bytes.of_str("FRAME\n").view_of())?
             std.sys.Stdio.write_out(frame)?
         })
         return
     }
     // Before the encoder touches the output file, so a bad recording can't cost anyone a good clip.
-    let size: (u64, u64) = if video is .Some(from) { film_size(from)? } else { (0, 0) }
+    let sizes: Vec<(u64, u64)> = []
+    for v in videos { sizes.push(film_size(v)?) }
     // Without this, ffmpeg stopping early would end Lens before it could say why.
     std.sys.Process.ignore_sigpipe()
     let child = encoder(r, path)?
-    let unread = false
+    let unread = ""
     // When ffmpeg stops early, what it said explains more than the broken pipe does.
-    let broke = if video is .Some(from) {
-        let film = open_film(from, size, r.pace(0)) catch { e => {
+    let films: Vec<Film> = Vec.new_linear()
+    for n in 0..videos.len() {
+        films.push_linear(open_film(videos[n], sizes[n], r.pace(n, 0)) catch { e => {
             child.abort()
+            films.drain_with({ move film => film.close() })
             fail e
-        } }
-        let broke = try {
-            r.render({ plates, i =>
-                unread = !film.next(mut plates[i])
-                !unread
-            }, { frame => child.write_all(frame)? })
-            false
-        } catch { std.sys.IoError { .. } => true }
-        film.close()
-        broke
-    } else {
-        try {
-            r.render({ _, _ => true }, { frame => child.write_all(frame)? })
-            false
-        } catch { std.sys.IoError { .. } => true }
+        } })
     }
+    let broke = try {
+        r.render({ n, plates, i =>
+            if !films[n].next(mut plates[i]) { unread = videos[n].clone() }
+            unread.is_empty()
+        }, { frame => child.write_all(frame)? })
+        false
+    } catch { std.sys.IoError { .. } => true }
+    films.drain_with({ move film => film.close() })
     let out = child.close()?
-    if unread { fail Fault { msg: "ffmpeg couldn't decode ${video ?? ""}" } }
+    if !unread.is_empty() { fail Fault { msg: "ffmpeg couldn't decode $unread" } }
     if broke || !(out.status is .Code { code: 0 }) { fail Fault { msg: "ffmpeg couldn't write $path: ${if out.stderr.is_empty() { "it stopped early" } else { out.stderr.trim() }}" } }
 }
 
 /// One frame as a PNG.
-pub fn still_png(r: Reel, video: Option<str>, ms: f64) -> Vec<u8> needs { std.sys.Process } fails { Fault, image.Error } {
+pub fn still_png(r: Reel, videos: [str], ms: f64) -> Vec<u8> needs { std.sys.Process } fails { Fault, image.Error } {
     let i = std.num.min((ms * r.fps.to_f64() / 1000.0).round().to_u64(), r.count() - 1)
-    let plate = Plate.none()
-    if video is .Some(path) {
-        let film = open_film(path, film_size(path)?, r.pace(i))?
-        let read = film.next(mut plate)
-        film.close()
-        if !read { fail Fault { msg: "$path has no picture at ${ms.round()} ms" } }
+    let rolls: Vec<Roll> = []
+    for n in 0..r.takes.len() {
+        let roll = Roll.new(1)
+        if n < videos.len() {
+            let path = videos[n].clone()
+            let film = open_film(path, film_size(path)?, r.pace(n, i))?
+            let read = film.next(mut roll.plates[0])
+            film.close()
+            if !read { fail Fault { msg: "$path has no picture at ${ms.round()} ms" } }
+        }
+        rolls.push(move roll)
     }
-    let c = r.picture(plate, i)
+    let c = r.picture(rolls, i)
     let pixels: Vec<u8> = Vec.with_capacity(c.px.len() * 4)
     for p in c.px {
         pixels.push(p.to_u8())

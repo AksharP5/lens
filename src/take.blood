@@ -68,7 +68,12 @@ pub struct Take {
     pub video: str
     /// When each picture in `video` begins, if it says. Without this the video plays at its own pace.
     pub pictures: Vec<u64>
+    /// Where the script began each thing it did, with everything on screen at rest.
+    pub steps: Vec<Step>
 }
+
+/// `name` says which step it is. The same script gives the same names, whatever it runs against.
+pub struct Step { pub t_ms: u64, pub name: str }
 
 pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
 pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }

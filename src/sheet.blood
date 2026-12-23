@@ -16,6 +16,7 @@ priv struct Finder { feed: u64, color: u32 }
 
 pub struct Sheet {
     priv ground: u32
+    priv chalk: u32
     priv notes: Vec<Note>
     priv graphs: Vec<Graph>
     priv slots: Vec<Slot>
@@ -24,6 +25,8 @@ pub struct Sheet {
     /// The feed that shows the whole scene, and the cameras drawn on it.
     priv map: Option<u64>
     priv finders: Vec<Finder>
+    /// Where the last take's captions go, when the whole sheet shares them.
+    pub captions: Option<Spot>
 }
 
 /// A thing on a sheet that changes every frame.
@@ -52,7 +55,7 @@ pub fn tenths(v: f64) -> str {
     "${n / 10}.${n % 10}"
 }
 
-priv fn Sheet.new() -> Sheet { Sheet { ground: GROUND, notes: [], graphs: [], slots: [], heads: [], map: .None, finders: [] } }
+priv fn Sheet.new() -> Sheet { Sheet { ground: GROUND, chalk: CHALK, notes: [], graphs: [], slots: [], heads: [], map: .None, finders: [], captions: .None } }
 
 priv fn Sheet.note(mut s: Sheet, x: f64, y: f64, size: f64, weight: Weight, faint: bool, text: str) {
     s.notes.push(Note { x, y, size, weight, faint, text: text.clone() })
@@ -93,7 +96,7 @@ pub fn versus(t: Take, look: Look, fps: u64, portrait: bool, how: Motion, edits:
             sheet.note(at, down + 44.0, 24.0, .Regular, true, name)
             i += 1.0
         }
-        feeds.push(Feed { pane: Pane { x: left, y, w, h }, track: move track, captions: false })
+        feeds.push(Feed { pane: Pane { x: left, y, w, h }, track: move track, captions: false, take: 0 })
         left += if portrait { 930 } else { w + 44 }
     }
     (sheet, feeds)
@@ -120,7 +123,7 @@ pub fn recompose(t: Take, look: Look, fps: u64, how: Motion, edits: [Edit]) -> (
             })
         }
         sheet.finders.push(Finder { feed: feeds.len(), color })
-        feeds.push(Feed { pane, track: p.track(t), captions })
+        feeds.push(Feed { pane, track: p.track(t), captions, take: 0 })
         y += 82.0
     }
     sheet.heads.push(Box4 { x0: 448.0, y0: 802.0, x1: 1276.0, y1: 966.0 })
@@ -128,8 +131,48 @@ pub fn recompose(t: Take, look: Look, fps: u64, how: Motion, edits: [Edit]) -> (
     let all = Shown { cam: Camera { x: t.width * 0.5, y: t.height * 0.5, w: (t.width / 344.0).max(t.height / 230.0) * 344.0 * 1.04 }, under: .None, mix: 1.0 }
     sheet.map = .Some(feeds.len())
     let format = Format.of(map.w, map.h, fps, false)
-    feeds.push(Feed { pane: map, track: Track { format, frames: Vec.filled(frame_count(t, fps), all) }, captions: false })
+    feeds.push(Feed { pane: map, track: Track { format, frames: Vec.filled(frame_count(t, fps), all) }, captions: false, take: 0 })
     (sheet, feeds)
+}
+
+/// Around the panes of a before and after sheet, above them for the labels, and below them for captions.
+priv const EDGE: u64 = 28
+priv const LABELS: u64 = 78
+priv const CAPTIONS: u64 = 114
+
+/// Takes of one script side by side on a sheet of their own size.
+pub struct Pair { pub sheet: Sheet, pub feeds: Vec<Feed>, pub w: u64, pub h: u64 }
+
+/// Two aligned takes side by side, the older version of the app first.
+pub fn abreast(takes: [Take], look: Look, light: bool, fps: u64, how: Motion, captions: bool) -> Pair {
+    let t = takes[1]
+    let sheet = Sheet.new()
+    if light {
+        sheet.ground = 0xF1F2F4
+        sheet.chalk = 0x14161B
+    }
+    let wide: u64 = if t.height > t.width { 1200 } else { 1920 }
+    let w = (wide - EDGE * 3) / 2
+    // A little taller than the window, so all of it nearly fills the pane.
+    let h = (w.to_f64() * (t.height / t.width * 0.93 + 0.12).clamp(0.5, 1.9) * 0.5).round().to_u64() * 2
+    let format = Format.of(w, h, fps, false)
+    let after = plan(t, look.faces, format, how, []).track(t)
+    let before = plan(takes[0], look.faces, format, how, []).track(takes[0])
+    // One camera for both makes the change easy to spot. When the change moved things too far apart for
+    // that, each side gets its own.
+    if takes[0].scene() == t.scene() && score(takes[0], look.faces, after).seen > score(takes[0], look.faces, before).seen - 0.25 {
+        before = Track { format, frames: after.frames.clone() }
+    }
+    let feeds: Vec<Feed> = []
+    let tracks: Vec<Track> = [move before, move after]
+    for track in move tracks {
+        let n = feeds.len()
+        let pane = Pane { x: EDGE + n * (w + EDGE), y: LABELS, w, h }
+        sheet.note(pane.x.to_f64() + 4.0, 54.0, 32.0, .Semibold, false, if n == 0 { "Before" } else { "After" })
+        feeds.push(Feed { pane, track: move track, captions: false, take: n })
+    }
+    if captions { sheet.captions = .Some(Spot { size: 38.0, middle: (LABELS + h).to_f64() + CAPTIONS.to_f64() * 0.5 }) }
+    Pair { sheet, feeds, w: wide, h: LABELS + h + if captions { CAPTIONS } else { EDGE } }
 }
 
 /// Draws the parts of a sheet that never change.
@@ -138,7 +181,7 @@ pub fn Canvas.sheet(mut c: Canvas, look: Look, s: Sheet) {
     c.clip(all)
     c.fill(Box4 { x0: 0.0, y0: 0.0, x1: c.w.to_f64(), y1: c.h.to_f64() }, 0.0, ink(s.ground))
     for n in s.notes {
-        c.text(look.faces, n.weight, n.size, 1.0, n.x, n.y, n.text, ink(CHALK).at(if n.faint { 0.6 } else { 1.0 }))
+        c.text(look.faces, n.weight, n.size, 1.0, n.x, n.y, n.text, ink(s.chalk).at(if n.faint { 0.6 } else { 1.0 }))
     }
     for g in s.graphs {
         let wide = g.area.x1 - g.area.x0
@@ -154,12 +197,12 @@ pub fn Canvas.sheet(mut c: Canvas, look: Look, s: Sheet) {
         c.fill(b.area, 8.0, ink(b.color).at(0.22))
         c.fill(Box4 { x1: b.area.x0 + 3.0, ..b.area }, 1.5, ink(b.color))
         let text = fitted(look.faces, .Regular, 18.0, b.text, b.area.x1 - b.area.x0 - 20.0)
-        if text.len() > 10 || text == b.text { c.text(look.faces, .Regular, 18.0, 1.0, b.area.x0 + 13.0, (b.area.y0 + b.area.y1) * 0.5 + 6.5, text, ink(CHALK)) }
+        if text.len() > 10 || text == b.text { c.text(look.faces, .Regular, 18.0, 1.0, b.area.x0 + 13.0, (b.area.y0 + b.area.y1) * 0.5 + 6.5, text, ink(s.chalk)) }
     }
 }
 
 /// Rounds the corners of a picture sitting on a sheet.
-pub fn Canvas.round_pane(mut c: Canvas, p: Pane) {
+pub fn Canvas.round_pane(mut c: Canvas, s: Sheet, p: Pane) {
     c.clip(p.patch())
     let b = Box4 { x0: p.x.to_f64(), y0: p.y.to_f64(), x1: (p.x + p.w).to_f64(), y1: (p.y + p.h).to_f64() }
     let r = 14.0
@@ -167,7 +210,7 @@ pub fn Canvas.round_pane(mut c: Canvas, p: Pane) {
         let k = q.patch(p.patch())
         for y in k.y0..k.y1 { for x in k.x0..k.x1 {
             let at = y * c.w + x
-            c.px[at] = over(c.px[at], packed(GROUND), steps(outside_corner(b, r, x, y)))
+            c.px[at] = over(c.px[at], packed(s.ground), steps(outside_corner(b, r, x, y)))
         } }
     }
 }

@@ -11,6 +11,7 @@
     --hover: light-dark(#f2f4f6, #1a1c20); --accent: #2f6fed; --todo: #8b919b; --doing: #e09a2b; --done: #2ea36a; --urgent: #df4b41;
   }
   * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
   body { display: grid; grid-template-columns: 216px 1fr; height: 100vh; background: var(--page); color: var(--text); font: 14px/1.45 Inter, system-ui, sans-serif; }
   button, input, textarea { font: inherit; color: inherit; background: none; border: 0; outline: 0; }
   button { cursor: pointer; text-align: left; }
@@ -73,10 +74,12 @@ const issues = [
   [295, "Slow first load on the billing page", "In progress", "Medium", "Billing", "Invoices load one at a time."],
 ].map(([id, title, status, priority, area, text]) => ({ id, title, status, priority, area, text, notes: [["Priya", "Reproduced on a clean account."]] }))
 
+// Version 1 is from before a change to how you set a status, so there is something to compare. Add ?v=1 to see it.
+const old = new URLSearchParams(location.search).get("v") === "1"
 let open, view = "All issues", query = ""
 const $ = (s) => document.querySelector(s)
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
-const dot = (s) => { const d = el("span", { className: "dot" }); d.dataset.s = s; d.style.setProperty("--c", COLORS[s]); return d }
+const dot = (s) => { const d = el("span", { className: "dot", hidden: old && open }); d.dataset.s = s; d.style.setProperty("--c", COLORS[s]); return d }
 const VIEWS = { "All issues": () => true, Active: (i) => i.status !== "Done", Billing: (i) => i.area === "Billing", Done: (i) => i.status === "Done" }
 
 function nav() {
@@ -120,7 +123,7 @@ function draw() {
     el("div", {}, el("small", { className: "soft", textContent: `TRN-${i.id}` }), el("h1", { textContent: i.title }), el("p", { textContent: i.text }), el("h2", { textContent: "Comments" }),
       ...i.notes.map(([who, what]) => el("div", { className: "note" }, el("small", { textContent: who }), what)), text,
       el("button", { className: "primary send", textContent: "Comment", onclick: () => { if (text.value) { i.notes.push(["You", text.value]); draw() } } })),
-    el("div", {}, prop("Status", i.status, Object.keys(COLORS), (s) => { i.status = s }), prop("Priority", i.priority, PRIORITY, (p) => { i.priority = p }), prop("Area", i.area, ["Billing", "Search", "Export"], (a) => { i.area = a }))))
+    el("div", {}, prop("Status", i.status, Object.keys(COLORS), (s) => { i.status = s; if (!old) i.notes.push(["You", `Moved this to ${s}`]) }), prop("Priority", i.priority, PRIORITY, (p) => { i.priority = p }), prop("Area", i.area, ["Billing", "Search", "Export"], (a) => { i.area = a }))))
 }
 addEventListener("pointerdown", (e) => { if (!e.target.closest("[role=menu]")) $("[role=menu]")?.remove() })
 draw()

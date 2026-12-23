@@ -39,23 +39,35 @@ pub fn Take.caption_key(t: Take, ms: f64, mut key: Vec<f64>) {
     key.push(c.left.min(FADE_MS))
 }
 
-/// Draws the caption for `ms`, if there is one, over `pane`.
-pub fn Canvas.caption(mut c: Canvas, look: Look, t: Take, pane: Pane, ms: f64) {
-    let shown = t.caption_at(ms) ?? return
-    let (w, h) = (pane.w.to_f64(), pane.h.to_f64())
+/// Where captions go: the size of their type, and the height of their middle.
+@derive(Copy)
+pub struct Spot { pub size: f64, pub middle: f64 }
+
+/// The spot over a whole clip.
+pub fn Pane.caption_spot(p: Pane) -> Spot {
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
     let tall = h > w
-    let size = if tall { w * 0.058 } else { h * 0.038 }
+    Spot { size: if tall { w * 0.058 } else { h * 0.038 }, middle: p.y.to_f64() + h * if tall { 0.80 } else { 0.925 } }
+}
+
+/// Draws the caption for `ms`, if there is one, across the middle of `pane`.
+pub fn Canvas.caption(mut c: Canvas, look: Look, t: Take, pane: Pane, spot: Spot, ms: f64) {
+    let shown = t.caption_at(ms) ?? return
+    let w = pane.w.to_f64()
     let text = t.cues[shown.cue].label.clone()
     let rise = motion.sample(RISE, 0.0, 0.0, 1.0, (shown.since.min(700.0) / 1000.0).to_f32()).x.to_f64()
     let a = (shown.since / FADE_MS).min(1.0) * (shown.left / FADE_MS).min(1.0)
-    let wide = look.faces.measure(.Semibold, 34.0, text) / 34.0 * size
+    let long = look.faces.measure(.Semibold, 34.0, text) / 34.0
+    // A long one gets smaller rather than run off the sides.
+    let size = spot.size.min(w * 0.94 / (long + 1.56))
+    let wide = long * size
     let (px, py) = (size * 0.78, size * 0.52)
     let x = pane.x.to_f64() + (w - wide) * 0.5
-    let mid = pane.y.to_f64() + h * (if tall { 0.80 } else { 0.925 }) + (1.0 - rise) * size * 0.7
+    let mid = spot.middle + (1.0 - rise) * size * 0.7
     c.clip(pane.patch())
     let b = Box4 { x0: x - px, y0: mid - size * 0.5 - py, x1: x + wide + px, y1: mid + size * 0.5 + py }
     let r = size * 0.42
-    c.shadow(Box4 { y0: b.y0 + size * 0.2, y1: b.y1 + size * 0.2, ..b }, size * 0.35, b, r, ink(0).at(0.4 * a))
+    c.shadow(Box4 { y0: b.y0 + size * 0.2, y1: b.y1 + size * 0.2, ..b }, size * 0.35, if a < 1.0 { Box4 { x1: b.x0, y1: b.y0, ..b } } else { b }, r, ink(0).at(0.4 * a))
     c.fill(b, r, ink(look.palette.text).at(a))
     c.text(look.faces, .Semibold, 34.0, size / 34.0, x, mid + size * 0.36, text, ink(look.palette.page).at(a))
 }

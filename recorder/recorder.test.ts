@@ -5,12 +5,14 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { after, test } from "node:test"
+import { pathToFileURL } from "node:url"
 
 type Take = {
   width: number
   pointer?: string
   durationMs: number
   pictures: number[]
+  steps: { tMs: number; name: string }[]
   cues: { tMs: number; id: string; action: string; label?: string }[]
   frames: { tMs: number; elements: { id: string; x: number; y: number; text?: string }[] }[]
 }
@@ -123,6 +125,32 @@ test("picking from a select shows its menu, and leaves the page as it was", () =
   assert.equal(cues.filter((c) => c.action === "click")[1]?.id, "late-orders")
   assert.ok(frames.some((f) => f.elements.some((e) => e.id === "late-orders")))
   assert.equal(frames.at(-1)?.elements.find((e) => e.id === "out")?.text, "late 0")
+})
+
+test("two versions of a page play side by side, in step", () => {
+  const page = (name: string, color: string, wait: number) => {
+    const file = join(dir, `${name}.html`)
+    writeFileSync(file, `<body style="margin:0;background:white;height:100vh"><button style="position:absolute" onclick="setTimeout(() => { document.body.style.background = '${color}' }, ${wait})">Go</button><p style="margin-top:80px">Ready`)
+    return pathToFileURL(file).href
+  }
+  const script = join(dir, "pair.ts")
+  const keep = join(dir, "pair")
+  const out = join(dir, "pair.mp4")
+  writeFileSync(script, `export default async ({ page, before }) => {
+    await page.getByRole("button").click()
+    await page.waitForFunction(() => document.body.style.background)
+    if (!before) await page.getByText("Ready").hover()
+    await page.getByRole("button").click()
+  }`)
+  const done = spawnSync(lens, ["film", script, "--before", page("old", "red", 1500), "--url", page("new", "lime", 0), "--window", "640x400", "--keep", keep, "-o", out], { encoding: "utf8", timeout: 90_000 })
+  assert.equal(done.status, 0, done.stderr)
+  const [before, after]: Take[] = [join(keep, "before"), keep].map((d) => JSON.parse(readFileSync(join(d, "take.json"), "utf8")))
+  const names = (t?: Take) => t?.steps.map((s) => s.name)
+  assert.deepEqual(names(before), [names(after)?.[0], names(after)?.[2]])
+  const last = execFileSync("ffmpeg", ["-v", "error", "-sseof", "-0.2", "-i", out, "-vf", "scale=8:4", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+  const at = (x: number) => [...last.subarray((2 * 8 + x) * 3, (2 * 8 + x) * 3 + 3)]
+  const [r = 0, g = 0] = at(2), [r2 = 0, g2 = 0] = at(5)
+  assert.ok(r > g + 80 && g2 > r2 + 80, `${at(2)} and ${at(5)}`)
 })
 
 test("the phone version runs in a phone's window", () => {

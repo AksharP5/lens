@@ -12,7 +12,7 @@ import { performance } from "node:perf_hooks"
 import { pathToFileURL } from "node:url"
 import type { BrowserContext, BrowserContextOptions, BrowserType, Frame, Locator, Page } from "playwright"
 
-type Options = { script: string; out: string; url?: string; width: number; height: number; phone?: boolean; browser?: string }
+type Options = { script: string; out: string; url?: string; width: number; height: number; phone?: boolean; before?: boolean; browser?: string }
 type Box = { x: number; y: number; w: number; h: number }
 type Element = Box & { id: string; text?: string; role?: string; size?: number }
 type Seen = { at: number; elements: Element[] }
@@ -31,6 +31,8 @@ export type Demo = {
   offCamera: <T>(work: () => Promise<T>) => Promise<T>
   /** Whether this is the phone version, for the steps that differ there. */
   phone: boolean
+  /** Whether this is the older version of the app, for steps it doesn't have. */
+  before: boolean
 }
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, Math.max(ms, 0)))
@@ -360,6 +362,9 @@ class Director {
   private readonly footage: Footage
   private readonly size: { width: number; height: number }
   private readonly touch: boolean
+  private readonly script: string
+  /** Which of the script's actions is about to begin. */
+  private step: string | undefined
   private readonly requests = new Map<unknown, number>()
   private readonly regions: (Element & { from: number; to: number })[] = []
   private pointer: Point
@@ -372,10 +377,12 @@ class Director {
   readonly clock = new Clock()
   readonly seen: Seen[] = []
   readonly cues: Cue[] = []
+  readonly steps: { at: number; name: string }[] = []
   readonly path: (Point & { at: number })[] = []
 
-  constructor(page: Page, footage: Footage, size: { width: number; height: number }, touch: boolean) {
+  constructor(page: Page, footage: Footage, size: { width: number; height: number }, touch: boolean, script: string) {
     this.touch = touch
+    this.script = script
     this.footage = footage
     this.size = size
     this.pointer = { x: size.width * 0.8, y: size.height * 0.88 }
@@ -415,6 +422,7 @@ class Director {
   caption = (text: string) => { this.label = text }
 
   look = async (target: Locator, { holdMs }: { holdMs?: number } = {}) => {
+    this.step = this.here()
     await this.begin()
     const { id, chars } = await this.find(target)
     this.cue("look", id, holdMs)
@@ -468,6 +476,13 @@ class Director {
     const { from, long, box } = this.owed
     const part = next && box && apart(next, box) < 40
     await sleep(from + (part ? Math.min(long, BRISK_MS) : next ? long - HEAD_START_MS : long) - now())
+    if (this.step) this.steps.push({ at: now(), name: this.step })
+    this.step = undefined
+  }
+
+  /** The line and column of the script that is running. Only works before the first `await` of what it called. */
+  private here() {
+    return new Error().stack?.split("\n").find((line) => line.includes(this.script))?.match(/:(\d+:\d+)\)?$/)?.[1]
   }
 
   private async see(): Promise<Element[]> {
@@ -825,6 +840,7 @@ class Director {
     }
     mouse.wheel = async (dx, dy) => {
       if (!this.paced) return wheel.call(mouse, dx, dy)
+      this.step = this.here()
       await this.enter(page)
       await this.begin()
       await this.rest()
@@ -864,6 +880,7 @@ class Director {
   /** Runs `work` with the actions it makes itself left alone. */
   private async quietly<T>(work: () => Promise<T>): Promise<T> {
     const paced = this.paced
+    if (paced) this.step = this.here()
     this.paced = false
     try { return await work() } finally { this.paced = paced }
   }
@@ -895,6 +912,7 @@ class Director {
     const durationMs = ms(this.clock.length)
     return {
       version: 1, width, height, durationMs, pointer: this.touch ? "touch" : undefined, video, pictures: pictures.map(ms), frames,
+      steps: this.clock.during(this.steps).map(({ at, name }) => ({ tMs: ms(at), name })),
       cues: this.clock.during(this.cues).map(({ at, ...c }) => ({ tMs: ms(at), ...c, holdMs: c.holdMs === undefined ? undefined : ms(c.holdMs) })),
       cursor: this.clock.place(this.path).map(({ at, x, y }) => ({ tMs: ms(at), x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 })),
     }
@@ -923,7 +941,8 @@ async function launch(chromium: BrowserType, density: number, chosen?: string) {
   return chromium.launch({ executablePath: found, args })
 }
 
-async function record({ script, out, url, width, height, phone = false, browser: chosen }: Options) {
+async function record({ script, out, url, width, height, phone = false, before = false, browser: chosen }: Options) {
+  Error.stackTraceLimit = 40 // The script's own line is under Playwright's.
   const file = resolve(script)
   if (!existsSync(file)) throw new Error(`${script} doesn't exist`)
   const { chromium, devices } = playwright(file)
@@ -940,13 +959,13 @@ async function record({ script, out, url, width, height, phone = false, browser:
     const context = await browser.newContext({ baseURL: url, ...mobile, ...demo.use, viewport: size, deviceScaleFactor: density })
     const page = await context.newPage()
     const footage = new Footage(join(out, "frames"))
-    const director = new Director(page, footage, size, phone)
+    const director = new Director(page, footage, size, phone, pathToFileURL(file).href)
     await director.enter(page)
     director.direct()
     const sampling = director.sample()
     if (url) await page.goto(url)
     const { caption, look, offCamera } = director
-    await demo.default({ page, context, caption, look, offCamera, phone })
+    await demo.default({ page, context, caption, look, offCamera, phone, before })
     await director.finish()
     await sampling
     await footage.finish()

@@ -53,6 +53,10 @@ jobs:
         run: |
           ./lens film examples/tracker/demo.ts -o demo.mp4 --phone demo-phone.mp4
           test "$(ffprobe -v error -show_entries stream=width,height -of csv=p=0 demo-phone.mp4)" = 1080,1920
+      - name: Film a change to it
+        run: |
+          app="file://$PWD/examples/tracker/index.html"
+          ./lens film examples/tracker/status.ts --before "$app?v=1" --url "$app" -o status.mp4 --phone status-phone.mp4
       - uses: actions/upload-artifact@v7
         with:
           name: clips
