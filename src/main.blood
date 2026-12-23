@@ -85,6 +85,15 @@ enum Lens {
         framing: Framing,
         styling: Styling,
     },
+    @cli.Command(help: "Save every shot on one page as a PNG, to check a clip without playing it")
+    Shots {
+        @cli.Command(positional: true, value_name: "TAKE", help: "The take, as JSON; - reads standard input")
+        take: str,
+        @cli.Command(short: "o", value_name: "FILE", help: "Where to write the PNG")
+        output: str,
+        framing: Framing,
+        styling: Styling,
+    },
     @cli.Command(help: "Print the shot list, or write the camera track for another renderer")
     Plan {
         @cli.Command(positional: true, value_name: "TAKE", help: "The take, as JSON; - reads standard input")
@@ -360,6 +369,13 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             if !(at >= 0.0 && at <= t.duration_ms.to_f64()) { fail Fault { msg: "--at takes 0 to ${t.duration_ms} for this take" } }
             let video = styling.source(t)
             write_all(output, still_png(single(move t, styling, framing, edits)?, video, at)?)?
+        },
+        .Shots { take, output, framing, styling } => {
+            let t = open_take(take)?
+            let edits = open_edits(framing.edits, t)?
+            let look = styling.look()
+            let p = plan(t, look.faces, framing.format(t)?, how(framing.reduced_motion), edits)
+            write_all(output, shots_png(t, look, p, styling.footage(t), styling.source(t), !framing.no_captions)?)?
         },
         .Plan { take, output, framing } => {
             let t = open_take(take)?

@@ -254,3 +254,17 @@ test "a long caption stays in the picture" {
     c.caption(look, t, pane, pane.caption_spot(), t.cues[0].t_ms.to_f64())
     for y in 0..pane.h { assert c.px[y * pane.w] == 0 && c.px[y * pane.w + pane.w - 1] == 0 }
 }
+
+test "a page of shots has a picture for each, inside the shot and the page" {
+    let t = example_take()
+    for format in [wide(), tall()] {
+        let p = plan(t, Faces.load(), format, .Fly, [])
+        let page = Page.new(t, p)
+        assert page.cells.len() == p.shots.len()
+        for i in 0..page.cells.len() {
+            let (cell, s) = (page.cells[i], p.shots[i])
+            assert cell.ms >= s.arrive_ms && cell.ms <= s.leave_ms
+            assert cell.pane.x + cell.pane.w <= page.w && cell.pane.y + cell.pane.h <= page.h
+        }
+    }
+}

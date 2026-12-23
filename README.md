@@ -59,6 +59,20 @@ lens film demo.js -o demo.mp4
 
 [Demo scripts](docs/scripts.md) covers logins, sliders, dragging, setup off camera and what can't be filmed. [examples/tracker](examples/tracker/demo.ts) is the script behind the clip above.
 
+## Ask your agent
+
+Lens comes with a [skill](skills/lens/SKILL.md) that teaches a coding agent to write the script, film it, and check every shot before handing it over.
+
+```sh
+npx skills add AksharP5/lens
+```
+
+Then ask for the clip:
+
+> Film the new onboarding flow with Lens, for desktop and phone. Under 20 seconds.
+
+> Make a before and after clip of this branch for the pull request.
+
 ## Show a change in a pull request
 
 <img src="assets/diff.webp" width="100%" alt="The same clicks in two versions of an app, side by side. After the change, the status menu has colors, and picking one leaves a note.">
@@ -76,6 +90,7 @@ One script, two versions of the app. Lens films both and keeps them in step, so 
 | `lens film` | Runs a script against your app and films it as `.mp4`, `.mov`, `.webm`, `.webp` or `.gif` |
 | `lens diff` | Films two recordings of one script side by side, before a change and after it |
 | `lens render` | Films a recording you already have. `-o -` writes raw video |
+| `lens shots` | Saves every shot on one page as a PNG, to check a clip without playing it |
 | `lens still` | Saves one frame as a PNG |
 | `lens plan` | Prints the shot list. `-o track.json` writes the camera for every frame, for another renderer |
 | `lens check` | Scores the plan against a camera that follows the cursor |
