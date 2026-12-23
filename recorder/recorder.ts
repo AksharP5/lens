@@ -57,8 +57,6 @@ const QUIET_MS = 220
 const LANDING_MS = 420
 /** How long to wait for a page that keeps moving, like a playing video, and for one that is loading. */
 const RESTLESS_MS = 1200
-/** A page that hasn't drawn anything for this long isn't going to. */
-const PAINT_MS = 500
 const PATIENCE_MS = 5000
 const SAMPLE_MS = 100
 /** A change that covers more of the page than this is a new page to the viewer. */
@@ -547,12 +545,8 @@ class Director {
   /** Waits for the page to stop moving, and for whatever it began to load after `since`. */
   private async settle(since = 0) {
     const start = now()
-    // On a slow computer the page can take a while to draw what was just done.
-    const drawn = this.page.evaluate(() => new Promise<unknown>((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
-    await Promise.race([drawn.catch(() => {}), sleep(PAINT_MS)])
-    const ready = now()
     while (now() - start < PATIENCE_MS) {
-      const quiet = now() - Math.max(this.footage.lastAt, ready)
+      const quiet = now() - Math.max(this.footage.lastAt, start)
       const loading = [...this.requests.values()].some((at) => at >= since)
       if (!loading && (quiet >= QUIET_MS || now() - start > RESTLESS_MS)) return
       await sleep(30)
@@ -702,6 +696,8 @@ class Director {
 
   /** What an action at `start` changed that isn't text or a control. */
   private async repainted(start: number, target: Box | undefined, elements: Element[]): Promise<News | undefined> {
+    // On a slow computer the picture of it can take a while. The clip stays this long either way.
+    while (this.footage.lastAt <= start && now() < start + LINGER_MS) await sleep(30)
     const [early, before, after] = [start - 350, start, Infinity].map((at) => this.footage.pictureAt(at))
     if (!before || !after || before === after) return
     const box = await this.page.evaluate(repainted, { pictures: [early ?? before, before, after], target, ...this.size }).catch(() => undefined)
