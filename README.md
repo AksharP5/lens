@@ -31,9 +31,9 @@ export default async ({ page, caption }) => {
 lens film demo.js -o demo.mp4 --phone phone.mp4
 ```
 
-- **You write no timings.** Lens moves the pointer, types and waits like a person, then shows what changed.
+- **You write no timings.** Lens moves the pointer, types and waits like a person, then shows what changed. It stays long enough to read, and no longer.
 - **It moves before the click.** Lens knows the whole session before it plans the camera, so it arrives early and then holds still.
-- **The phone version is its own film.** Portrait gets its own cuts, not a crop of the landscape version.
+- **The phone version is your app on a phone.** `--phone` runs the script again in a phone's window, with taps instead of a pointer. It isn't a crop of the desktop.
 - **Close-ups stay sharp.** Lens records at twice the window's resolution.
 - **Your shots win.** Frame any moment yourself in a few lines of TOML. Lens plans around it.
 
@@ -72,7 +72,7 @@ lens film demo.js -o demo.mp4
 | `lens recompose` | Films landscape and portrait side by side |
 | `lens example` | Writes the example take |
 
-`lens film --keep take/` keeps the recording. The other commands read its `take.json`, so you can try framings without running the app again.
+`lens film --keep take/` keeps the recording, and the phone's in `take/phone/`. The other commands read its `take.json`, so you can try framings without running the app again.
 
 The options you will want most are `--portrait`, `--size 1080x1080`, `--fps 30`, `--edits cuts.toml`, `--light` and `--reduced-motion`. The last one cuts between shots instead of moving. `lens film --help` lists the rest.
 
@@ -108,8 +108,8 @@ Recording runs in real time, because a person has to be able to follow it. Every
 
 | | Time | |
 |---|--:|--:|
-| Script to finished clips, 20 s demo, landscape and phone | 34 s | |
-| Render that recording again to 1080p60 `.mp4` | 6.6 s | 186 frames/s |
+| Script to finished clips, 18 s demo, desktop and phone | 53 s | |
+| Render the desktop one again to 1080p60 `.mp4` | 6.5 s | 163 frames/s |
 | Plan the camera for a 15 second take | 0.08 ms | |
 | Plan the camera for a 10 minute take with 200 cues | 11 ms | |
 | Render 15 s of drawn 1080p60, before encoding | 0.83 s | 1079 frames/s |

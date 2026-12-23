@@ -7,6 +7,8 @@ import { join, resolve } from "node:path"
 import { after, test } from "node:test"
 
 type Take = {
+  width: number
+  pointer?: string
   durationMs: number
   pictures: number[]
   cues: { tMs: number; id: string; action: string; label?: string }[]
@@ -76,6 +78,24 @@ test("what happens off camera isn't in the film", () => {
   assert.ok(durationMs < 8000, `${durationMs} ms includes the wait`)
   const seen = new Set(Array.from({ length: 12 }, (_, i) => colorAt(keep, (durationMs - 1) * i / 11)))
   assert.deepEqual([...seen], ["red", "green"])
+})
+
+test("the phone version runs in a phone's window", () => {
+  const script = join(dir, "phone.ts")
+  const keep = join(dir, "phone")
+  writeFileSync(script, `export default async ({ page, phone }) => {
+    await page.setContent("<button>Go</button><p></p>")
+    await page.evaluate((phone) => { document.querySelector("p").textContent = innerWidth + " " + phone }, phone)
+    await page.getByRole("button").click()
+  }`)
+  const done = spawnSync(lens, ["film", script, "--phone", join(dir, "phone.mp4"), "--keep", keep], { encoding: "utf8", timeout: 90_000 })
+  assert.equal(done.status, 0, done.stderr)
+  const take: Take = JSON.parse(readFileSync(join(keep, "phone", "take.json"), "utf8"))
+  assert.deepEqual([take.width, take.pointer], [390, "touch"])
+  assert.ok(take.frames.some((f) => f.elements.some((e) => e.text === "390 true")))
+  assert.deepEqual(readdirSync(keep), ["phone"])
+  const size = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", join(dir, "phone.mp4")], { encoding: "utf8" })
+  assert.equal(size.trim(), "1080,1920")
 })
 
 test("a script that fails says where, and leaves nothing behind", () => {

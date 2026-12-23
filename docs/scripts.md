@@ -19,6 +19,7 @@ You don't need waits, zooms or pointer moves. Lens glides the pointer to each ta
 - `page` and `context` are Playwright's own.
 - `caption(text)` shows `text` with the next thing the script does.
 - `look(locator)` points the camera at something without touching it. `look(locator, { holdMs: 3000 })` stays for three seconds.
+- `phone` is `true` when `--phone` runs the script again in a phone's window.
 - `offCamera(async () => { ... })` does its work at full speed and cuts it out of the clip. Use it to sign in or fill in test data halfway through.
 
 Filming starts at the first action, so loading the page is never in the clip.
@@ -35,12 +36,27 @@ Lens sets the viewport and pixel ratio itself. Change the window with `--window 
 
 `--url http://localhost:3000` opens that page first and resolves the script's paths from it, so one script can film your machine and a preview deployment.
 
+## The phone version
+
+`lens film demo.js -o demo.mp4 --phone phone.mp4` runs the script twice, the second time in a window 390 pixels wide with touch turned on. Your app sees a phone and lays itself out for one.
+
+Where the steps differ, say so:
+
+```js
+if (phone) await page.getByRole("button", { name: "Menu" }).click()
+await page.getByRole("link", { name: "Billing" }).click()
+```
+
+The second run starts with a fresh browser, but your server keeps what the first run did. If that matters, reset it at the top of the script inside `offCamera`.
+
+For an app that has no small layout, frame the desktop version for a phone instead with `--portrait`.
+
 ## What each action looks like
 
 | In the script | In the clip |
 |---|---|
-| `click`, `check`, `selectOption` | The pointer glides over and clicks. If something else on the page changes, the camera shows that next |
-| `fill`, `pressSequentially`, `keyboard.type` | Text appears letter by letter |
+| `click`, `check`, `selectOption` | The pointer glides over and clicks, or a finger taps on a phone. If something else on the page changes, the camera shows that next |
+| `fill`, `pressSequentially`, `keyboard.type` | Text appears letter by letter, and the pointer gets out of the way |
 | `fill` on a range input | The pointer drags the handle to the value |
 | `hover` | The pointer rests there while the text is read |
 | `dragTo` | One shot shows both ends |

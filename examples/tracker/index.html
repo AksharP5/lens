@@ -44,6 +44,16 @@
   textarea { width: 100%; height: 76px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; resize: none; }
   .send { float: right; margin-top: 8px; }
   .empty { padding: 60px; text-align: center; color: var(--soft); }
+  @media (max-width: 640px) {
+    body { grid-template: auto 1fr / 1fr; font-size: 16px; }
+    nav { flex-direction: row; padding: 8px 12px; overflow: auto; border: 0; border-bottom: 1px solid var(--line); }
+    nav b { display: none; }
+    nav button { gap: 8px; padding: 7px 11px; white-space: nowrap; }
+    header { padding: 10px 16px; } header input { flex: 1; width: 0; padding: 9px 12px; } header .primary { display: none; }
+    .row { grid-template-columns: 20px 1fr auto; padding: 13px 16px; } .row small { display: none; }
+    article { display: flex; flex-direction: column; gap: 18px; padding: 20px 16px; } article > :last-child { order: -1; }
+    h1 { font-size: 22px; } h2 { margin-top: 22px; } .prop { margin-bottom: 2px; }
+  }
 </style>
 <body>
 <nav></nav><main></main>

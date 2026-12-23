@@ -160,6 +160,30 @@ test "captions stay out of the safe area" {
     }
 }
 
+test "a whole window leaves room for the caption" {
+    let look = Look.new(.Dark)
+    let t = example_take()
+    let phone = Rect { x: 0.0, y: 0.0, w: 390.0, h: 620.0 }
+    for (format, scene) in [(Format.of(960, 540, 30, true), t.scene()), (Format.of(540, 960, 30, true), t.scene()), (Format.of(540, 960, 30, true), phone)] {
+        let c = Canvas.new(format.w, format.h)
+        c.caption(look, t, Pane { x: 0, y: 0, w: format.w, h: format.h }, t.cues[0].t_ms.to_f64())
+        let top = c.px.len()
+        for i in 0..c.px.len() { if c.px[c.px.len() - 1 - i] != 0 { top = c.px.len() - 1 - i } }
+        let view = format.view(format.frame(scene, scene, scene, 0.0, 1.0, .None))
+        let floor = (scene.bottom() - view.y) / view.h * format.h.to_f64()
+        assert view.holds(scene, 0.0) && floor <= (top / format.w).to_f64()
+    }
+}
+
+test "the pointer makes way for typing until it moves again" {
+    let head = "{\"version\":1,\"width\":800,\"height\":600,\"durationMs\":9000,\"frames\":[{\"tMs\":0,\"elements\":[]}]"
+    let path = "\"cursor\":[{\"tMs\":0,\"x\":100,\"y\":100},{\"tMs\":5000,\"x\":100,\"y\":100},{\"tMs\":5200,\"x\":400,\"y\":300}]"
+    let mouse = take_of("$head,$path,\"cues\":[{\"tMs\":2000,\"id\":\"a\",\"action\":\"type\"}]}")?
+    assert mouse.pointer_alpha(1900.0) == 1.0 && mouse.pointer_alpha(3000.0) == 0.0 && mouse.pointer_alpha(5400.0) == 1.0
+    let finger = take_of("$head,$path,\"pointer\":\"touch\",\"cues\":[{\"tMs\":2000,\"id\":\"a\",\"action\":\"click\"}]}")?
+    assert finger.pointer_alpha(1000.0) == 0.0 && finger.pointer_alpha(2100.0) == 1.0 && finger.pointer_alpha(3000.0) == 0.0
+}
+
 test "filming a recording shows what drawing the scene shows" {
     let t = example_take()
     let (w, h) = (t.width.to_u64(), t.height.to_u64())

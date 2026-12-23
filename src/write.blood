@@ -44,6 +44,7 @@ pub fn write_take(t: Take) -> std.bytes.Bytes {
     push_num(mut out, t.width)
     push_field(mut out, "height", t.height)
     out.push_str(",\"durationMs\":${t.duration_ms}")
+    if t.touch { out.push_str(",\"pointer\":\"touch\"") }
     if !t.video.is_empty() {
         out.push_str(",\"video\":")
         push_json_str(mut out, t.video)

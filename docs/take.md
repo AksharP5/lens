@@ -50,6 +50,8 @@ Lens reads these when they are there, and they make a better clip.
 "cursor": [{ "tMs": 0, "x": 900, "y": 520 }, { "tMs": 16, "x": 898, "y": 521 }]
 ```
 
+On a phone, add `"pointer": "touch"`. Lens then draws a finger, and only while it touches.
+
 Elements can say how to draw them:
 
 - `role` is `panel`, `button`, `input`, `row`, `badge`, `label`, `title`, `menu`, `avatar` or `status`. Anything else is a plain box.
