@@ -268,3 +268,9 @@ test "a page of shots has a picture for each, inside the shot and the page" {
         }
     }
 }
+
+test "captions know which characters they can't draw" {
+    let f = Faces.load()
+    for text in ["Zażółć gęślą jaźń", "Βρες το ζήτημα", "Найдите задачу", "Tìm kiếm nhanh hơn", "⌘ ⇧ K, “quoted”…"] { assert f.missing(text) is .None }
+    assert f.missing("Ship 出荷") == .Some("出")
+}

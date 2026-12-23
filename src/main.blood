@@ -51,6 +51,8 @@ enum Lens {
         keep: Option<str>,
         @cli.Command(value_name: "FILE", help: "The browser to use [default: Playwright's Chromium, or one on your PATH]")
         browser: Option<str>,
+        @cli.Command(value_name: "FILE", help: "Play this under the clip. It repeats if it is short, and fades at the end")
+        audio: Option<str>,
         framing: Framing,
         @cli.Command(help: "Put the window on a light background")
         light: bool,
@@ -61,6 +63,8 @@ enum Lens {
         take: str,
         @cli.Command(short: "o", value_name: "FILE", help: "Where to write: .mp4, .mov, .webm, .webp, .gif, or - for raw video")
         output: str,
+        @cli.Command(value_name: "FILE", help: "Play this under the clip. It repeats if it is short, and fades at the end")
+        audio: Option<str>,
         framing: Framing,
         styling: Styling,
     },
@@ -271,13 +275,25 @@ fn Styling.source(s: Styling, t: Take) -> Vec<str> {
 
 fn Styling.look(s: Styling) -> Look { Look.new(if s.light { .Light } else { .Dark }) }
 
-fn render(move t: Take, styling: Styling, framing: Framing, edits: [Edit], output: str) needs { std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+/// Says so when a caption has a character Lens can't draw.
+fn warn(t: Take) needs { std.sys.Stdio } {
+    let faces = Faces.load()
+    for c in t.cues {
+        if faces.missing(c.label) is .Some(odd) {
+            std.sys.Stdio.eprintln("lens: captions can't show \"$odd\", so it will be a question mark")
+            return
+        }
+    }
+}
+
+fn render(move t: Take, styling: Styling, framing: Framing, edits: [Edit], audio: Option<str>, output: str) needs { std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    warn(t)
     let video = styling.source(t)
-    export(single(move t, styling, framing, edits)?, video, output)?
+    export(single(move t, styling, framing, edits)?, video, audio, output)?
 }
 
 /// Films two takes of one script side by side.
-fn diff(before: str, after: str, p: Pairing, output: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+fn diff(before: str, after: str, p: Pairing, audio: Option<str>, output: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     let (a, b) = (open_take(before)?, open_take(after)?)
     if a.video.is_empty() != b.video.is_empty() { fail Fault { msg: "one of the takes has a recording and the other doesn't" } }
     if (a.height > a.width) != (b.height > b.width) { fail Fault { msg: "the takes need windows of the same shape" } }
@@ -290,11 +306,12 @@ fn diff(before: str, after: str, p: Pairing, output: str) needs { std.sys.Fs, st
         if t.pictures.is_empty() { fail Fault { msg: "${t.video} doesn't say when its pictures begin, so Lens can't pause it. Record both takes with lens film" } }
         videos.push(t.video.clone())
     }
+    warn(takes[1])
     let look = Look.new(if p.light { .Light } else { .Dark })
     let fps = checked_fps(p.fps)?
     let Pair { sheet, feeds, w, h } = abreast(takes, look, p.light, fps, how(p.reduced_motion), captions)
     let footage: Footage = if videos.is_empty() { .Drawn } else { .Bare }
-    export(Reel { look: move look, takes: move takes, feeds: move feeds, w, h, fps, sheet: .Some(move sheet), footage }, videos, output)?
+    export(Reel { look: move look, takes: move takes, feeds: move feeds, w, h, fps, sheet: .Some(move sheet), footage }, videos, audio, output)?
 }
 
 /// A new folder for a recording nobody asked to keep.
@@ -308,7 +325,7 @@ fn scratch() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Cl
 const PHONE: (u64, u64) = (390, 620)
 
 /// Records `shoot` in `dir`, and `before` too if there is an older version, and films what came of it into `file`.
-fn develop(shoot: Shoot, before: Option<str>, dir: str, file: Option<str>, framing: Framing, light: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+fn develop(shoot: Shoot, before: Option<str>, dir: str, file: Option<str>, audio: Option<str>, framing: Framing, light: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
     let old: Option<str> = .None
     if before is .Some(url) {
@@ -319,22 +336,26 @@ fn develop(shoot: Shoot, before: Option<str>, dir: str, file: Option<str>, frami
     let path = record(shoot, dir)?
     let name = file ?? return
     if old is .Some(first) {
-        diff(first, path, Pairing { fps: framing.fps, reduced_motion: framing.reduced_motion, no_captions: framing.no_captions, light }, name)?
+        diff(first, path, Pairing { fps: framing.fps, reduced_motion: framing.reduced_motion, no_captions: framing.no_captions, light }, audio, name)?
         say("$name\n")?
         return
     }
     let t = open_take(path)?
     let edits = open_edits(framing.edits, t)?
-    render(move t, Styling { light, video: .None }, framing, edits, name)?
+    render(move t, Styling { light, video: .None }, framing, edits, audio, name)?
     say("$name\n")?
 }
 
 fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Fault, std.sys.IoError, image.Error } {
     match command {
-        .Film { script, output, phone, url, before, window, keep, browser, framing, light } => {
+        .Film { script, output, phone, url, before, window, keep, browser, audio, framing, light } => {
             if output.is_none() && phone.is_none() && keep.is_none() { fail Fault { msg: "say where to write the film, like -o demo.mp4" } }
-            if output is .Some(name) { check_output(name)? }
-            if phone is .Some(name) { check_output(name)? }
+            for file in [output.clone(), phone.clone()] {
+                if file is .Some(name) {
+                    check_output(name)?
+                    if audio is .Some(music) { check_audio(name, music)? }
+                }
+            }
             checked_fps(framing.fps)?
             if before.is_some() {
                 if url.is_none() { fail Fault { msg: "--before needs --url, for the newer version of the app" } }
@@ -345,10 +366,10 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             let shoot = Shoot { script: script.clone(), url: url.clone(), w, h, phone: false, before: false, browser: browser.clone() }
             let wrong: Option<Fault> = .None
             try {
-                if output.is_some() || phone.is_none() { develop(shoot, before, dir, output, framing, light)? }
+                if output.is_some() || phone.is_none() { develop(shoot, before, dir, output, audio, framing, light)? }
                 if phone.is_some() {
                     let small = Shoot { w: PHONE.0, h: PHONE.1, phone: true, ..shoot.clone() }
-                    develop(small, before, std.path.join(dir, "phone"), phone, Framing { size: .None, portrait: true, ..framing.clone() }, light)?
+                    develop(small, before, std.path.join(dir, "phone"), phone, audio, Framing { size: .None, portrait: true, ..framing.clone() }, light)?
                 }
             } catch {
                 Fault { msg } => { wrong = .Some(Fault { msg }) }
@@ -357,12 +378,13 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             if keep.is_none() { std.sys.Fs.remove_tree(dir)? }
             if wrong is .Some(f) { fail f }
         },
-        .Render { take, output, framing, styling } => {
+        .Render { take, output, audio, framing, styling } => {
+            if audio is .Some(music) { if output != "-" { check_audio(output, music)? } }
             let t = open_take(take)?
             let edits = open_edits(framing.edits, t)?
-            render(move t, styling, framing, edits, output)?
+            render(move t, styling, framing, edits, audio, output)?
         },
-        .Diff { before, after, output, pairing } => diff(before, after, pairing, output)?,
+        .Diff { before, after, output, pairing } => diff(before, after, pairing, .None, output)?,
         .Still { take, at, output, framing, styling } => {
             let t = open_take(take)?
             let edits = open_edits(framing.edits, t)?
@@ -394,7 +416,7 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             let look = sheet.styling.look()
             let (made, feeds) = versus(t, look, checked_fps(sheet.fps)?, portrait, how(sheet.reduced_motion), edits)
             let video = sheet.styling.source(t)
-            export(on_sheet(move t, move look, move made, move feeds, sheet), video, output)?
+            export(on_sheet(move t, move look, move made, move feeds, sheet), video, .None, output)?
         },
         .Recompose { take, output, sheet } => {
             let t = open_take(take)?
@@ -402,7 +424,7 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             let look = sheet.styling.look()
             let (made, feeds) = recompose(t, look, checked_fps(sheet.fps)?, how(sheet.reduced_motion), edits)
             let video = sheet.styling.source(t)
-            export(on_sheet(move t, move look, move made, move feeds, sheet), video, output)?
+            export(on_sheet(move t, move look, move made, move feeds, sheet), video, .None, output)?
         },
         .Example { output } => write_all(output, write_take(example_take()).into_vec())?,
     }

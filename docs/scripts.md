@@ -95,6 +95,6 @@ The folder holds screenshots of everything the browser showed, so treat it like 
 
 - Windows that belong to the browser or the system: `alert` and `confirm`, file pickers, permission questions. Playwright answers them without showing them.
 - Browsers other than Chromium.
-- Sound.
+- Sound from the app. Use `--audio` to put a track under the clip.
 
 A `<select>` opens its menu outside the page too, so Lens draws a plain one in its place while the pointer picks. The page never handles that menu's clicks, only the change your script asked for.
