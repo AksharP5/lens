@@ -89,6 +89,17 @@ priv fn Face.glyph(f: Face, code: u32) -> Glyph {
     f.glyphs[0]
 }
 
+/// The first character of `text` that Lens has no outline for.
+pub fn Faces.missing(f: Faces, text: str) -> Option<str> {
+    for code in text.chars() {
+        if f.semibold.index.get_cloned(code) is .Some(_) { continue }
+        let odd = std.text.Builder.new()
+        odd.push_char(code)
+        return .Some(odd.finish())
+    }
+    .None
+}
+
 /// Inter is drawn for text; set larger, it wants to sit tighter.
 priv fn tracking(size: f64) -> f64 { -0.011 - 0.011 * ((size - 14.0) / 20.0).clamp(0.0, 1.0) }
 

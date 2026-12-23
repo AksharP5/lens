@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Bake the Latin outlines of two TrueType fonts into src/inter.blood.
+"""Bake the outlines of two TrueType fonts into src/inter.blood.
 
 usage: tools/bake-font Inter-Regular.ttf Inter-SemiBold.ttf
 
-Lens draws text at any zoom, so it needs outlines, not a bitmap. This keeps the characters a software
-demo is likely to show and drops the rest, which turns 800 KB of font into about 150 KB of source.
+Lens draws text at any zoom, so it needs outlines, not a bitmap. This keeps the alphabets Inter has
+and drops its many alternates.
 Each glyph is one line: code point, advance, then `M x y`, `L x y` and `Q cx cy x y` in font units
 with y pointing down.
 """
@@ -12,7 +12,9 @@ import struct
 import sys
 from pathlib import Path
 
-WANTED = [*range(0x20, 0x7F), *range(0xA0, 0x100)] + [ord(c) for c in "–—‘’“”•…←↑→↓✓×⌘€"]
+# Latin with every accent, Greek, Cyrillic and Vietnamese, then marks and the keys on a keyboard.
+WANTED = [*range(0x20, 0x7F), *range(0xA0, 0x250), *range(0x370, 0x530), *range(0x1E00, 0x1F00)]
+WANTED += [ord(c) for c in "‐‑–—‘’‚“”„†•…‰‹›←↑→↓↔↗↩⌘⌥⌃⇧⎋⌫⏎✓✗×€₹₽₴₺₩₿№™−≈≠≤≥∞"]
 
 
 class Font:

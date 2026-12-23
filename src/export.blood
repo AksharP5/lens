@@ -19,14 +19,40 @@ priv fn codec(path: str) -> Vec<str> fails { Fault } {
 /// Fails now rather than after a recording, if `path` isn't something Lens can write.
 pub fn check_output(path: str) fails { Fault } { let _ = codec(path)? }
 
-priv fn encoder(r: Reel, path: str) -> std.sys.PipeChild needs { std.sys.Process } fails { Fault } {
+/// How long the music takes to fade away at the end of a clip.
+const FADE_S: f64 = 1.2
+
+/// The ffmpeg options that lay `audio` under a clip of `long` seconds. It repeats if it is shorter.
+priv fn sound(path: str, audio: str, long: f64) -> (Vec<str>, Vec<str>) fails { Fault } {
+    let name = path.lower()
+    let codec = if name.ends_with(".mp4") || name.ends_with(".mov") { "aac" } else if name.ends_with(".webm") { "libopus" } else { fail Fault { msg: "$path can't have sound. Write an .mp4, .mov or .webm" } }
+    let ms = (long * 1000.0).round().to_u64()
+    let fade = ((long - FADE_S).max(0.0) * 1000.0).round().to_u64()
+    let input: Vec<str> = ["-stream_loop", "-1", "-i", file_arg(audio)]
+    let output: Vec<str> = ["-map", "0:v", "-map", "1:a:0", "-c:a", codec, "-b:a", "192k", "-ar", "48000", "-af", "afade=t=out:st=${fade}ms:d=${FADE_S}", "-t", "${ms}ms"]
+    (input, output)
+}
+
+/// Fails now rather than after a recording, if `audio` can't go under a clip at `path`.
+pub fn check_audio(path: str, audio: str) needs { std.sys.Process } fails { Fault } {
+    let _ = sound(path, audio, 0.0)?
+    let probe = std.sys.command("ffprobe")
+    for a in ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", file_arg(audio)] { std.sys.arg(mut probe, a) }
+    let found = std.sys.Process.run_status(probe) catch { e => fail no_ffmpeg(e, "ffprobe") }
+    if found.stdout.trim() != "audio" { fail Fault { msg: "$audio has no sound Lens can read" } }
+}
+
+priv fn encoder(r: Reel, path: str, audio: Option<str>) -> std.sys.PipeChild needs { std.sys.Process } fails { Fault } {
     let options = codec(path)?
+    let (heard, mixed): (Vec<str>, Vec<str>) = if audio is .Some(file) { sound(path, file, r.count().to_f64() / r.fps.to_f64())? } else { ([], []) }
     let cmd = std.sys.command("ffmpeg")
     let color = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p"] { std.sys.arg(mut cmd, a) }
     for a in color { std.sys.arg(mut cmd, a) }
     for a in ["-video_size", "${r.w}x${r.h}", "-framerate", "${r.fps}", "-i", "-"] { std.sys.arg(mut cmd, a) }
+    for a in heard { std.sys.arg(mut cmd, a) }
     for a in options { std.sys.arg(mut cmd, a) }
+    for a in mixed { std.sys.arg(mut cmd, a) }
     for a in color { std.sys.arg(mut cmd, a) }
     std.sys.arg(mut cmd, file_arg(path))
     std.sys.spawn_stdin(cmd) catch {
@@ -36,9 +62,10 @@ priv fn encoder(r: Reel, path: str) -> std.sys.PipeChild needs { std.sys.Process
 
 /// Renders `r` to `path`, or when `path` is `-` as uncompressed YUV4MPEG2 on standard output, which
 /// any encoder or player can read. `videos` are the takes' recordings, to film instead of drawing
-/// the scene, or empty.
-pub fn export(r: Reel, videos: [str], path: str) needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+/// the scene, or empty. `audio` plays under the clip.
+pub fn export(r: Reel, videos: [str], audio: Option<str>, path: str) needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     if path == "-" {
+        if audio.is_some() { fail Fault { msg: "--audio needs a file to write to, not -" } }
         if !videos.is_empty() { fail Fault { msg: "--video needs a file to write to, not -" } }
         let head = "YUV4MPEG2 W${r.w} H${r.h} F${r.fps}:1 Ip A1:1 C420mpeg2 XYSCSS=420MPEG2 XCOLORRANGE=LIMITED\n"
         std.sys.Stdio.write_out(std.bytes.of_str(head).view_of())?
@@ -53,7 +80,7 @@ pub fn export(r: Reel, videos: [str], path: str) needs { std.sys.Process, std.sy
     for v in videos { sizes.push(film_size(v)?) }
     // Without this, ffmpeg stopping early would end Lens before it could say why.
     std.sys.Process.ignore_sigpipe()
-    let child = encoder(r, path)?
+    let child = encoder(r, path, audio)?
     let unread = ""
     // When ffmpeg stops early, what it said explains more than the broken pipe does.
     let films: Vec<Film> = Vec.new_linear()

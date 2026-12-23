@@ -171,6 +171,17 @@ test("the phone version runs in a phone's window", () => {
   assert.equal(size.trim(), "1080,1920")
 })
 
+test("a track repeats under a clip and ends with it", () => {
+  const [track, clip] = [join(dir, "track.wav"), join(dir, "heard.mp4")]
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=2", track])
+  execFileSync(lens, ["render", "examples/take.json", "--audio", track, "--size", "320x180", "--fps", "10", "-o", clip])
+  const long = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", clip], { encoding: "utf8" })
+  assert.deepEqual(long.trim().split("\n"), ["video,15.000000", "audio,15.000000"])
+  const loud = (at: string) => Number(/mean_volume: (-?[\d.]+)/.exec(spawnSync("ffmpeg", ["-ss", at, "-t", "0.1", "-i", clip, "-vn", "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr)?.[1])
+  assert.ok(loud("9") > -30, "it still plays after the track would have run out")
+  assert.ok(loud("14.85") < loud("9") - 12, "it fades")
+})
+
 test("a script that fails says where, and leaves nothing behind", () => {
   const before = readdirSync(tmpdir()).filter((f) => f.startsWith("lens-"))
   const script = join(dir, "broken.ts")

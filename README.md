@@ -100,7 +100,7 @@ One script, two versions of the app. Lens films both and keeps them in step, so 
 
 `lens film --keep take/` keeps the recording, and the phone's in `take/phone/`. The other commands read its `take.json`, so you can try framings without running the app again.
 
-The options you will want most are `--portrait`, `--size 1080x1080`, `--fps 30`, `--edits cuts.toml`, `--light` and `--reduced-motion`. The last one cuts between shots instead of moving. `lens film --help` lists the rest.
+The options you will want most are `--portrait`, `--size 1080x1080`, `--fps 30`, `--audio song.mp3`, `--edits cuts.toml`, `--light` and `--reduced-motion`. The last one cuts between shots instead of moving. The track under a clip repeats if it is short, and fades out at the end. `lens film --help` lists the rest.
 
 ## Without a browser
 
@@ -152,8 +152,8 @@ Run `./tools/bench` and `blood bench` to measure your machine.
 - Two recordings of the same script differ by a few milliseconds, as your app does. Rendering one recording twice gives the same frames.
 - A page that repaints all the time at a large window size records at about 40 frames a second, not 60.
 - One wide shot is the only way it shows two distant things in one page at once. It doesn't split the page.
-- Captions are set in Inter, in Latin-1 characters. Other scripts and emoji show as question marks. Your app's own text isn't affected.
-- There is no audio. Add it to the finished clip.
+- Captions can be in any language written in Latin, Greek or Cyrillic letters. Lens warns you about others and about emoji, and shows a question mark. Your app's own text isn't affected.
+- It records no sound from the app. `--audio song.mp3` plays a track under the clip.
 - It has been tested on Linux x86-64 only.
 - Blood is pre-alpha. Lens pins 0.0.19, and a later release may not build it.
 
