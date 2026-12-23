@@ -22,6 +22,10 @@ pub enum Role { Box, Panel, Button, Input, Row, Badge, Label, Title, Menu, Avata
 @derive(Copy, Eq, Show)
 pub enum Tone { Plain, Muted, Accent, Success, Warning, Danger }
 
+/// Which side of an element its text keeps to.
+@derive(Copy, Eq, Show)
+pub enum Align { Left, Center, Right }
+
 pub struct Element {
     pub id: u32
     pub rect: Rect
@@ -30,6 +34,7 @@ pub struct Element {
     pub tone: Tone
     /// Type size in CSS pixels, or 0 when the recorder didn't say.
     pub size: f64
+    pub align: Align
 }
 
 /// One moment of the scene. Its elements are `take.elements[first..first + count]`.

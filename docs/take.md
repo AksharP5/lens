@@ -64,6 +64,7 @@ Elements can say how to draw them:
 
 - `role` is `panel`, `button`, `input`, `row`, `badge`, `label`, `title`, `menu`, `avatar` or `status`. Anything else is a plain box.
 - `tone` is `muted`, `accent`, `success`, `warning` or `danger`.
+- `align` is `center` or `right` when the text doesn't start at the left.
 - `size` is the type size in CSS pixels. Without it, Lens guesses from the height of the box.
 
 Lens skips every field it doesn't know, at every level, so a recorder can add its own.

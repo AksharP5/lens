@@ -107,7 +107,9 @@ priv fn text_inset(e: Element) -> f64 {
 pub fn Element.reading_box(e: Element, f: Faces) -> Rect {
     if e.text.is_empty() || e.role is .Avatar { return e.rect }
     let w = f.measure(.Regular, e.type_size(), e.text) * 1.04 + text_inset(e) * 2.0
-    Rect { x: e.rect.x, y: e.rect.y, w: w.min(e.rect.w), h: e.rect.h }
+    let spare = (e.rect.w - w).max(0.0)
+    let x = e.rect.x + spare * match e.align { .Left => 0.0, .Center => 0.5, .Right => 1.0 }
+    Rect { x, y: e.rect.y, w: w.min(e.rect.w), h: e.rect.h }
 }
 
 /// `text` cut to fit `w`, with an ellipsis if anything went.
@@ -136,7 +138,7 @@ priv fn Canvas.element(mut c: Canvas, look: Look, eye: Eye, e: Element, focused:
     let tone = tone_ink(p, e.tone)
     let words = tone
     let weight: Weight = .Regular
-    let centred = false
+    let align = e.align
     match e.role {
         .Panel => {
             c.fill(b, if e.rect.x <= 0.0 { 0.0 } else { 10.0 * k }, ink(if e.tone is .Muted { p.side } else { p.page }))
@@ -162,7 +164,7 @@ priv fn Canvas.element(mut c: Canvas, look: Look, eye: Eye, e: Element, focused:
             if !strong && !quiet { c.ring(b, 8.0 * k, hair, ink(p.line)) }
             words = if strong { 0xFFFFFF } else { p.text }
             if strong { weight = .Semibold }
-            centred = strong
+            if strong { align = .Center }
             if e.tone is .Success {
                 c.fill(b, 8.0 * k, ink(p.success).at(p.tint))
                 words = p.success
@@ -191,7 +193,7 @@ priv fn Canvas.element(mut c: Canvas, look: Look, eye: Eye, e: Element, focused:
             c.fill(b, b.x1 - b.x0, ink(tone).at(0.25))
             words = p.text
             weight = .Semibold
-            centred = true
+            align = .Center
         }
         .Status => {
             let r = (b.x1 - b.x0) * 0.5
@@ -214,7 +216,7 @@ priv fn Canvas.element(mut c: Canvas, look: Look, eye: Eye, e: Element, focused:
         fitted(look.faces, weight, size, e.text, e.rect.w - pad - (if e.role is .Label | .Title { 0.0 } else { 8.0 }))
     }
     let wide = look.faces.measure(weight, size, text) * k
-    let x = if centred { (b.x0 + b.x1 - wide) * 0.5 } else { b.x0 + pad * k }
+    let x = match align { .Left => b.x0 + pad * k, .Center => (b.x0 + b.x1 - wide) * 0.5, .Right => b.x1 - pad * k - wide }
     // Inter's capitals are 0.727 em tall; centre those.
     let y = (b.y0 + b.y1) * 0.5 + size * 0.3635 * k
     c.text(look.faces, weight, size, k, x, y, text, ink(words))
