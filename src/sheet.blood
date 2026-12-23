@@ -102,36 +102,39 @@ pub fn versus(t: Take, look: Look, fps: u64, portrait: bool, how: Motion, edits:
     (sheet, feeds)
 }
 
-/// One take framed twice, with the scene and both cameras underneath.
-pub fn recompose(t: Take, look: Look, fps: u64, how: Motion, edits: [Edit]) -> (Sheet, Vec<Feed>) {
-    let captions = t.has_captions()
+/// A wide picture beside a tall one, with both shot lists underneath: one take framed twice, or aligned
+/// takes of the app on a desktop and on a phone. One take also gets a map of where both cameras are.
+pub fn recompose(takes: [Take], look: Look, fps: u64, how: Motion, edits: [Edit]) -> (Sheet, Vec<Feed>) {
+    let t = takes[0]
     let sheet = Sheet.new()
-    let wide = Pane { x: 60, y: 60, w: 1216, h: 684 }
-    let tall = Pane { x: 1320, y: 60, w: 540, h: 960 }
+    let one = takes.len() == 1
+    let panes = [Pane { x: 60, y: 60, w: 1216, h: 684 }, Pane { x: 1320, y: 60, w: 540, h: 960 }]
+    let left = if one { 448.0 } else { 60.0 }
     let feeds: Vec<Feed> = []
-    let y = 814.0
-    for pane in [wide, tall] {
-        let format = Format.of(pane.w, pane.h, fps, captions)
-        let p = plan(t, look.faces, format, how, edits)
-        let color = if feeds.is_empty() { COOL } else { WARM }
-        let area = Box4 { x0: 448.0, y0: y, x1: 1276.0, y1: y + 58.0 }
+    for n in 0..2 {
+        let pane = panes[n]
+        let take = if one { 0 } else { n }
+        let mine = takes[take]
+        let captions = mine.has_captions()
+        let p = plan(mine, look.faces, Format.of(pane.w, pane.h, fps, captions), how, edits)
+        let color = if n == 0 { COOL } else { WARM }
+        let y = 814.0 + n.to_f64() * 82.0
+        let per = (1276.0 - left) / mine.duration_ms.to_f64()
         for s in p.shots {
-            let per = (area.x1 - area.x0) / t.duration_ms.to_f64()
-            sheet.slots.push(Slot {
-                area: Box4 { x0: area.x0 + s.arrive_ms * per + 1.0, y0: area.y0, x1: area.x0 + s.leave_ms * per - 1.0, y1: area.y1 },
-                color, text: p.title(t, s),
-            })
+            let area = Box4 { x0: left + s.arrive_ms * per + 1.0, y0: y, x1: left + s.leave_ms * per - 1.0, y1: y + 58.0 }
+            sheet.slots.push(Slot { area, color, text: p.title(mine, s) })
         }
-        sheet.finders.push(Finder { feed: feeds.len(), color })
-        feeds.push(Feed { pane, track: p.track(t), captions, take: 0 })
-        y += 82.0
+        if one { sheet.finders.push(Finder { feed: n, color }) }
+        feeds.push(Feed { pane, track: p.track(mine), captions, take })
     }
-    sheet.heads.push(Box4 { x0: 448.0, y0: 802.0, x1: 1276.0, y1: 966.0 })
-    let map = Pane { x: 60, y: 790, w: 344, h: 230 }
-    let all = Shown { cam: Camera { x: t.width * 0.5, y: t.height * 0.5, w: (t.width / 344.0).max(t.height / 230.0) * 344.0 * 1.04 }, under: .None, mix: 1.0 }
-    sheet.map = .Some(feeds.len())
-    let format = Format.of(map.w, map.h, fps, false)
-    feeds.push(Feed { pane: map, track: Track { format, frames: Vec.filled(frame_count(t, fps), all) }, captions: false, take: 0 })
+    sheet.heads.push(Box4 { x0: left, y0: 802.0, x1: 1276.0, y1: 966.0 })
+    if one {
+        let map = Pane { x: 60, y: 790, w: 344, h: 230 }
+        let all = Shown { cam: Camera { x: t.width * 0.5, y: t.height * 0.5, w: (t.width / 344.0).max(t.height / 230.0) * 344.0 * 1.04 }, under: .None, mix: 1.0 }
+        sheet.map = .Some(feeds.len())
+        let format = Format.of(map.w, map.h, fps, false)
+        feeds.push(Feed { pane: map, track: Track { format, frames: Vec.filled(frame_count(t, fps), all) }, captions: false, take: 0 })
+    }
     (sheet, feeds)
 }
 

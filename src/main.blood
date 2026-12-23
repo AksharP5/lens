@@ -126,6 +126,8 @@ enum Lens {
     Recompose {
         @cli.Command(positional: true, value_name: "TAKE", help: "The take, as JSON; - reads standard input")
         take: str,
+        @cli.Command(value_name: "TAKE", help: "Use this for the portrait side: the same script, recorded on a phone")
+        phone: Option<str>,
         @cli.Command(short: "o", value_name: "FILE", help: "Where to write the video")
         output: str,
         sheet: SheetOptions,
@@ -292,20 +294,30 @@ fn render(move t: Take, styling: Styling, framing: Framing, edits: [Edit], audio
     export(single(move t, styling, framing, edits)?, video, audio, output)?
 }
 
-/// Films two takes of one script side by side.
-fn diff(before: str, after: str, p: Pairing, audio: Option<str>, output: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
-    let (a, b) = (open_take(before)?, open_take(after)?)
-    if a.video.is_empty() != b.video.is_empty() { fail Fault { msg: "one of the takes has a recording and the other doesn't" } }
-    if (a.height > a.width) != (b.height > b.width) { fail Fault { msg: "the takes need windows of the same shape" } }
-    align(mut a, mut b)
-    let captions = !p.no_captions && b.has_captions()
-    let takes: Vec<Take> = [move a, move b]
+/// Aligns two takes of one script, and gives their recordings, or nothing if both are drawn.
+fn in_step(mut takes: Vec<Take>) -> Vec<str> fails { Fault } {
+    if takes[0].video.is_empty() != takes[1].video.is_empty() { fail Fault { msg: "one of the takes has a recording and the other doesn't" } }
     let videos: Vec<str> = []
     for t in takes {
         if t.video.is_empty() { continue }
         if t.pictures.is_empty() { fail Fault { msg: "${t.video} doesn't say when its pictures begin, so Lens can't pause it. Record both takes with lens film" } }
         videos.push(t.video.clone())
     }
+    let b = takes.pop() ?? return videos
+    let a = takes.pop() ?? return videos
+    align(mut a, mut b)
+    takes.push(move a)
+    takes.push(move b)
+    videos
+}
+
+/// Films two takes of one script side by side.
+fn diff(before: str, after: str, p: Pairing, audio: Option<str>, output: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let (a, b) = (open_take(before)?, open_take(after)?)
+    if (a.height > a.width) != (b.height > b.width) { fail Fault { msg: "the takes need windows of the same shape" } }
+    let captions = !p.no_captions && b.has_captions()
+    let takes: Vec<Take> = [move a, move b]
+    let videos = in_step(mut takes)?
     warn(takes[1])
     let look = Look.new(if p.light { .Light } else { .Dark })
     let fps = checked_fps(p.fps)?
@@ -418,13 +430,20 @@ fn run(command: Lens) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sy
             let video = sheet.styling.source(t)
             export(on_sheet(move t, move look, move made, move feeds, sheet), video, .None, output)?
         },
-        .Recompose { take, output, sheet } => {
+        .Recompose { take, phone, output, sheet } => {
             let t = open_take(take)?
             let edits = open_edits(sheet.edits, t)?
             let look = sheet.styling.look()
-            let (made, feeds) = recompose(t, look, checked_fps(sheet.fps)?, how(sheet.reduced_motion), edits)
-            let video = sheet.styling.source(t)
-            export(on_sheet(move t, move look, move made, move feeds, sheet), video, .None, output)?
+            let footage = sheet.styling.footage(t)
+            let videos = sheet.styling.source(t)
+            let takes: Vec<Take> = [move t]
+            if phone is .Some(path) {
+                if sheet.styling.video.is_some() || sheet.edits.is_some() { fail Fault { msg: "--phone doesn't go with --video or --edits" } }
+                takes.push(open_take(path)?)
+                videos = in_step(mut takes)?
+            }
+            let (made, feeds) = recompose(takes, look, checked_fps(sheet.fps)?, how(sheet.reduced_motion), edits)
+            export(Reel { look: move look, takes: move takes, feeds: move feeds, w: SHEET_W, h: SHEET_H, fps: sheet.fps, sheet: .Some(move made), footage }, videos, .None, output)?
         },
         .Example { output } => write_all(output, write_take(example_take()).into_vec())?,
     }
