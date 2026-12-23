@@ -101,6 +101,7 @@ priv fn run_of(f: Format, scene: Rect, beats: [Beat], words: Words, first: u64, 
         if n.size > 0.0 && (size == 0.0 || n.size < size) { size = n.size }
     }
     let best = Run { cam: Camera { x: 0.0, y: 0.0, w: 1.0 }, cost: NOWHERE, fits: false }
+    let wide = f.wide(scene)
     for ease in STANDOFFS {
         let cam = f.frame(scene, full, core, size, ease, b.pin)
         let k = f.scale(cam)
@@ -113,7 +114,7 @@ priv fn run_of(f: Format, scene: Rect, beats: [Beat], words: Words, first: u64, 
             let cut = cropped(f, cam, n.core, words.boxes.view_of()[words.from[i]..words.from[i + 1]])
             cost += (SMALL_COST * small + CROPPED_COST * cut) * seconds
         }
-        if cost < best.cost { best = Run { cam, cost, fits: f.safe_view(cam).holds(core, 1.0) } }
+        if cost < best.cost { best = Run { cam, cost, fits: cam == wide || f.safe_view(cam).holds(core, 1.0) } }
         if b.pin.is_some() || b.id is .None { break }
     }
     best

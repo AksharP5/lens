@@ -61,6 +61,8 @@ const PATIENCE_MS = 5000
 const SAMPLE_MS = 100
 /** A change that covers more of the page than this is a new page to the viewer. */
 const PAGE_SIZED = 0.4
+/** Something new without words has to cover this many pixels to be what a viewer should look at. */
+const TRIFLE = 2500
 const PAGE_ID = "page"
 
 /**
@@ -240,27 +242,35 @@ function openMenu(select: HTMLSelectElement, wanted: unknown) {
 const shortcut = (key: string) => key.split(/\+(?=.)/).map((k) =>
   ({ ControlOrMeta: "Ctrl", Control: "Ctrl", Meta: "Cmd", Escape: "Esc" })[k] ?? (k.length === 1 ? k.toUpperCase() : k.replace(/^(Arrow|Key|Digit)(?=.)/, ""))).join(" + ")
 
+/** What an action changed: where, how much there is to read, and the type size of most of it. */
+type News = { box: Box; chars: number; size?: number }
+
 /**
  * The part of the page that differs between two lists: what is new, or else what moved up to fill a gap.
  * It goes by what a viewer sees, because some apps rebuild every element to change one word.
  */
-function changed(before: Element[], after: Element[]): { box: Box; chars: number } | undefined {
+function changed(before: Element[], after: Element[]): News | undefined {
   const near = (a: Element, b: Element) => Math.hypot(a.x - b.x, a.y - b.y) <= 4
   const index = (list: Element[]) => Map.groupBy(list, (e) => `${e.role}/${e.text ?? ""}`)
   const was = index(before)
   const twins = (e: Element, there: typeof was) => there.get(`${e.role}/${e.text ?? ""}`) ?? []
-  const fresh = after.filter((e) => !twins(e, was).length)
-  const parts = fresh.length ? fresh : after.filter((e) => !twins(e, was).some((o) => near(o, e)))
+  // An icon that turned up while a dialog closed isn't the news. A field to type in is.
+  const matter = after.filter((e) => e.text || e.role === "input" || e.w * e.h > TRIFLE)
+  const fresh = matter.filter((e) => !twins(e, was).length)
+  const parts = fresh.length ? fresh : matter.filter((e) => !twins(e, was).some((o) => near(o, e)))
   const first = parts[0]
   if (!first) return
   let { x, y } = first
   let right = x + first.w, bottom = y + first.h, chars = 0
+  const letters = new Map<number, number>()
   for (const p of parts) {
     x = Math.min(x, p.x); y = Math.min(y, p.y)
     right = Math.max(right, p.x + p.w); bottom = Math.max(bottom, p.y + p.h)
     chars += p.text?.length ?? 0
+    if (p.text && p.size) letters.set(p.size, (letters.get(p.size) ?? 0) + p.text.length)
   }
-  return { box: { x, y, w: right - x, h: bottom - y }, chars }
+  const size = [...letters].sort((a, b) => b[1] - a[1])[0]?.[0]
+  return { box: { x, y, w: right - x, h: bottom - y }, chars, size }
 }
 
 /** How much there is to read inside a box. */
@@ -549,8 +559,8 @@ class Director {
   }
 
   /** Marks part of the picture that isn't an element, for as long as it matters. */
-  private region(id: string, box: Box, from: number): string {
-    this.regions.push({ id, ...box, from, to: Infinity })
+  private region(id: string, box: Box, from: number, size?: number): string {
+    this.regions.push({ id, ...box, size, from, to: Infinity })
     return id
   }
 
@@ -657,9 +667,16 @@ class Director {
     await sleep(Math.max(500 - (now() - start), 0))
     const { width, height } = this.size
     const all = moved || news.box.w * news.box.h > width * height * PAGE_SIZED
+    if (id === PAGE_ID) {
+      // A key isn't anywhere on the page, so the place to watch was where it did something.
+      const cue = this.cues.at(-1)!
+      if (!all) cue.id = this.region(`change-${++this.count}`, news.box, cue.at, news.size)
+      this.owe(LINGER_MS + Math.max(holdMs, readingMs(Math.min(news.chars, 16))) - (now() - start), all ? undefined : news.box)
+      return result
+    }
     const label = this.label
     this.label = undefined
-    this.cue("look", all ? PAGE_ID : this.region(`change-${++this.count}`, news.box, now()))
+    this.cue("look", all ? PAGE_ID : this.region(`change-${++this.count}`, news.box, now(), news.size))
     this.label = label
     // A change beside the target is already in view; one elsewhere takes the eye and the camera a moment to reach.
     const target = after.find((e) => e.id === id) ?? before.find((e) => e.id === id)
@@ -669,7 +686,7 @@ class Director {
   }
 
   /** What an action at `start` changed that isn't text or a control. */
-  private async repainted(start: number, target: Box | undefined, elements: Element[]) {
+  private async repainted(start: number, target: Box | undefined, elements: Element[]): Promise<News | undefined> {
     const [early, before, after] = [start - 350, start, Infinity].map((at) => this.footage.pictureAt(at))
     if (!before || !after || before === after) return
     const box = await this.page.evaluate(repainted, { pictures: [early ?? before, before, after], target, ...this.size }).catch(() => undefined)
@@ -807,6 +824,18 @@ class Director {
     this.originals.type = keyboard.type
     const { down, up, wheel, click } = mouse
     const { press } = keyboard
+    for (const name of ["goto", "reload", "goBack", "goForward"] as const) {
+      const go: (...rest: any[]) => Promise<any> = page[name]
+      page[name] = async (...rest: any[]) => {
+        if (!this.paced || !this.clock.rolling) return go.apply(page, rest)
+        this.step = this.here()
+        await this.enter(page)
+        const response = await this.offCamera(() => go.apply(page, rest))
+        this.cue("look", PAGE_ID)
+        this.owe(LINGER_MS + readingMs(16))
+        return response
+      }
+    }
     mouse.move = async (x, y, options) => {
       if (!this.paced) return this.originals.move.call(mouse, x, y, options)
       await this.quietly(async () => {
