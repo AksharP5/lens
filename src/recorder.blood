@@ -14,7 +14,7 @@ import { createRequire } from "node:module"
 import { delimiter, join, resolve } from "node:path"
 import { performance } from "node:perf_hooks"
 import { pathToFileURL } from "node:url"
-import type { BrowserContext, BrowserContextOptions, BrowserType, Frame, Locator, Page } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, BrowserType, Frame, Locator, Page } from "playwright"
 
 type Options = { script: string; out: string; url?: string; width: number; height: number; phone?: boolean; before?: boolean; browser?: string }
 type Box = { x: number; y: number; w: number; h: number }
@@ -433,7 +433,7 @@ class Director {
     this.footage.cutTo(page, Math.max(now(), (this.cues.at(-1)?.at ?? 0) + LANDING_MS))
   }
 
-  caption = (text: string) => { this.label = text }
+  caption = (text: string) => { this.label = text.normalize() }
 
   look = async (target: Locator, { holdMs }: { holdMs?: number } = {}) => {
     this.step = this.here()
@@ -953,6 +953,39 @@ class Director {
   }
 }
 
+/** A character Lens has no letter for: any that isn't in `tools/bake-font`. */
+const FOREIGN = "[^\\x20-\\x7E\\xA0-\\u024F\\u0370-\\u052F\\u1E00-\\u1EFF‐‑–—‘’‚“”„†•…‰‹›←↑→↓↔↗↩⌘⌥⌃⇧⎋⌫⏎✓✗×€₹₽₴₺₩₿№™−≈≠≤≥∞]"
+/** Runs of them, with the spaces inside, and the keycap emoji, which begin with a digit. */
+const PIECES = new RegExp(`[\\d#*]\\uFE0F?\\u20E3|${FOREIGN}+(?: +${FOREIGN}+)*`, "gu")
+/** Letters that run from right to left, which can't be laid out a piece at a time. */
+const LEFTWARD = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u
+
+/** Has the browser draw the parts of `labels` that Lens can't, and says which picture is which. */
+async function draw(browser: Browser, labels: string[], out: string, locale?: string): Promise<Record<string, string> | undefined> {
+  const pieces = [...new Set(labels.flatMap((label) => LEFTWARD.test(label) ? [label] : label.match(PIECES) ?? []))]
+  if (!pieces.length) return
+  const page = await browser.newPage({ locale })
+  const drawn = await page.evaluate(({ pieces, leftward }) => pieces.map((text) => {
+    const em = 128
+    const canvas = document.createElement("canvas")
+    const c = canvas.getContext("2d")!
+    const font = `600 ${em}px Inter, system-ui, sans-serif`
+    c.font = font
+    canvas.width = Math.max(1, Math.ceil(c.measureText(text).width))
+    canvas.height = em * 2
+    c.font = font
+    c.direction = new RegExp(leftward, "u").test(/\p{L}/u.exec(text)?.[0] ?? "") ? "rtl" : "ltr"
+    c.textAlign = "left"
+    c.fillText(text, 0, em * 1.36)
+    return canvas.toDataURL("image/png").split(",")[1]!
+  }), { pieces, leftward: LEFTWARD.source })
+  return Object.fromEntries(await Promise.all(drawn.map(async (data, i) => {
+    const file = `drawing-${i}.png`
+    await writeFile(join(out, file), Buffer.from(data, "base64"))
+    return [pieces[i], file]
+  })))
+}
+
 /** Playwright from the script's project, whichever package it comes in. */
 function playwright(script: string): { chromium: BrowserType; devices: Record<string, { userAgent: string }> } {
   const require = createRequire(script)
@@ -1026,7 +1059,9 @@ async function record({ script, out, url, width, height, phone = false, before =
       return `file frames/${s.file}\nduration ${(Math.max(long, 0) / 1000).toFixed(6)}`
     })
     await writeFile(join(out, "footage.ffconcat"), `ffconcat version 1.0\n${lines.join("\n")}\nfile frames/${shots.at(-1)?.file}\n`)
-    await writeFile(join(out, "take.json"), JSON.stringify(director.take("footage.ffconcat", shots.map((s) => s.at))))
+    const take = director.take("footage.ffconcat", shots.map((s) => s.at))
+    const drawings = await draw(browser, take.cues.flatMap((c) => c.label ?? []), out, demo.use?.locale)
+    await writeFile(join(out, "take.json"), JSON.stringify({ ...take, drawings }))
   } finally {
     await browser.close()
   }

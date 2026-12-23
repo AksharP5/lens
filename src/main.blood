@@ -178,10 +178,13 @@ fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.St
 fn open_take(path: str) -> Take needs { std.sys.Fs, std.sys.Stdio } fails { Fault, std.sys.IoError } {
     let text = read_all(path)?
     let t = read_take(text) catch { Fault { msg } => fail Fault { msg: "${if path == "-" { "standard input" } else { path }}: $msg" } }
-    // Its footage lies beside it, wherever Lens was started from.
-    if !t.video.is_empty() {
-        let dir = std.path.parent(path) catch { std.NotFound => "" }
-        t.video = std.path.join(if dir.is_empty() { "." } else { dir }, t.video)
+    // What it names lies beside it, wherever Lens was started from.
+    let parent = std.path.parent(path) catch { std.NotFound => "" }
+    let dir = if parent.is_empty() { "." } else { parent }
+    if !t.video.is_empty() { t.video = std.path.join(dir, t.video) }
+    for i in 0..t.drawings.len() {
+        let file = std.path.join(dir, t.drawings[i].file)
+        t.drawings[i].image = image.decode(std.sys.Fs.read(file)?.view_of(), image.Caps.default()) catch { _ => fail Fault { msg: "$file isn't a PNG that Lens can read" } }
     }
     t
 }
@@ -277,11 +280,11 @@ fn Styling.source(s: Styling, t: Take) -> Vec<str> {
 
 fn Styling.look(s: Styling) -> Look { Look.new(if s.light { .Light } else { .Dark }) }
 
-/// Says so when a caption has a character Lens can't draw.
+/// Says so when a caption has a character that neither Lens nor the take can draw.
 fn warn(t: Take) needs { std.sys.Stdio } {
     let faces = Faces.load()
     for c in t.cues {
-        if faces.missing(c.label) is .Some(odd) {
+        if t.undrawable(faces, c.label) is .Some(odd) {
             std.sys.Stdio.eprintln("lens: captions can't show \"$odd\", so it will be a question mark")
             return
         }

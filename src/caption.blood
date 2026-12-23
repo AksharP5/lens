@@ -39,6 +39,46 @@ pub fn Take.caption_key(t: Take, ms: f64, mut key: Vec<f64>) {
     key.push(c.left.min(FADE_MS))
 }
 
+/// Part of a caption: words in Lens's own letters, or which of the take's drawings.
+priv enum Piece { Words(str), Drawn(u64) }
+
+priv fn Take.pieces(t: Take, label: str) -> Vec<Piece> {
+    let pieces: Vec<Piece> = [Piece.Words(label.clone())]
+    for k in 0..t.drawings.len() {
+        let next: Vec<Piece> = []
+        for piece in pieces {
+            match piece {
+                .Drawn(i) => next.push(Piece.Drawn(i)),
+                .Words(text) => {
+                    let parts = text.split(t.drawings[k].text)
+                    for i in 0..parts.len() {
+                        if i > 0 { next.push(Piece.Drawn(k)) }
+                        if !parts[i].is_empty() { next.push(Piece.Words(parts[i].clone())) }
+                    }
+                }
+            }
+        }
+        pieces = move next
+    }
+    pieces
+}
+
+/// The first character of `label` that neither Lens nor the take can draw.
+pub fn Take.undrawable(t: Take, faces: Faces, label: str) -> Option<str> {
+    for piece in t.pieces(label) {
+        if piece is .Words(text) { if faces.missing(text) is .Some(odd) { return .Some(odd) } }
+    }
+    .None
+}
+
+/// How wide a piece is, in ems.
+priv fn Take.width_of(t: Take, faces: Faces, piece: Piece) -> f64 {
+    match piece {
+        .Words(text) => faces.measure(.Semibold, 34.0, text) / 34.0,
+        .Drawn(k) => 2.0 * t.drawings[k].image.w.to_f64() / t.drawings[k].image.h.to_f64(),
+    }
+}
+
 /// Where captions go: the size of their type, and the height of their middle.
 @derive(Copy)
 pub struct Spot { pub size: f64, pub middle: f64 }
@@ -54,10 +94,11 @@ pub fn Pane.caption_spot(p: Pane) -> Spot {
 pub fn Canvas.caption(mut c: Canvas, look: Look, t: Take, pane: Pane, spot: Spot, ms: f64) {
     let shown = t.caption_at(ms) ?? return
     let w = pane.w.to_f64()
-    let text = t.cues[shown.cue].label.clone()
+    let pieces = t.pieces(t.cues[shown.cue].label)
     let rise = motion.sample(RISE, 0.0, 0.0, 1.0, (shown.since.min(700.0) / 1000.0).to_f32()).x.to_f64()
     let a = (shown.since / FADE_MS).min(1.0) * (shown.left / FADE_MS).min(1.0)
-    let long = look.faces.measure(.Semibold, 34.0, text) / 34.0
+    let long = 0.0
+    for piece in pieces { long += t.width_of(look.faces, piece) }
     // A long one gets smaller rather than run off the sides.
     let size = spot.size.min(w * 0.94 / (long + 1.56))
     let wide = long * size
@@ -69,5 +110,13 @@ pub fn Canvas.caption(mut c: Canvas, look: Look, t: Take, pane: Pane, spot: Spot
     let r = size * 0.42
     c.shadow(Box4 { y0: b.y0 + size * 0.2, y1: b.y1 + size * 0.2, ..b }, size * 0.35, if a < 1.0 { Box4 { x1: b.x0, y1: b.y0, ..b } } else { b }, r, ink(0).at(0.4 * a))
     c.fill(b, r, ink(look.palette.text).at(a))
-    c.text(look.faces, .Semibold, 34.0, size / 34.0, x, mid + size * 0.36, text, ink(look.palette.page).at(a))
+    let color = ink(look.palette.page).at(a)
+    for piece in pieces {
+        let wide = t.width_of(look.faces, piece) * size
+        match piece {
+            .Words(text) => c.text(look.faces, .Semibold, 34.0, size / 34.0, x, mid + size * 0.36, text, color),
+            .Drawn(k) => c.image(t.drawings[k].image, Box4 { x0: x, y0: mid - size, x1: x + wide, y1: mid + size }, color),
+        }
+        x += wide
+    }
 }

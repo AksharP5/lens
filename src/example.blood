@@ -266,7 +266,7 @@ priv fn same_scene(t: Take, a: Snapshot, b: Snapshot) -> bool {
 pub fn example_take() -> Take {
     let s = Stage {
         names: Map.new(), rise: 0.0,
-        take: Take { width: WIDE, height: TALL, duration_ms: LENGTH_MS, names: [], elements: [], snapshots: [], cues: [], cursor: [], video: "", touch: false, pictures: [], steps: [] },
+        take: Take { width: WIDE, height: TALL, duration_ms: LENGTH_MS, names: [], elements: [], snapshots: [], cues: [], cursor: [], video: "", touch: false, pictures: [], steps: [], drawings: [] },
     }
     let ms: u64 = 0
     while ms <= LENGTH_MS {

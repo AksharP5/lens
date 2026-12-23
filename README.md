@@ -152,9 +152,8 @@ Run `./tools/bench` and `blood bench` to measure your machine.
 - Two recordings of the same script differ by a few milliseconds, as your app does. Rendering one recording twice gives the same frames.
 - A page that repaints all the time at a large window size records at about 40 frames a second, not 60.
 - One wide shot is the only way it shows two distant things in one page at once. It doesn't split the page.
-- Captions can be in any language written in Latin, Greek or Cyrillic letters. Lens warns you about others and about emoji, and shows a question mark. Your app's own text isn't affected.
 - It records no sound from the app. `--audio song.mp3` plays a track under the clip.
-- It runs on Linux and on Macs with Apple silicon. Its tests, which film real pages, pass on both. It hasn't been tried on Windows or on Intel Macs.
+- It runs on Linux and on Macs with Apple silicon. Its tests, which film real pages, pass on both. Blood doesn't build for Windows or Intel Macs yet, so neither does Lens.
 - Blood is pre-alpha. Lens pins 0.0.19, and a later release may not build it.
 
 ## Development

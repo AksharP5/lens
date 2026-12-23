@@ -19,7 +19,7 @@ You don't need waits, zooms or pointer moves. Lens glides the pointer to each ta
 ## What the script gets
 
 - `page` and `context` are Playwright's own.
-- `caption(text)` shows `text` with the next thing the script does.
+- `caption(text)` shows `text` with the next thing the script does. It can be in any language and have emoji, as long as your computer has a font for it.
 - `look(locator)` points the camera at something without touching it. `look(locator, { holdMs: 3000 })` stays for three seconds.
 - `phone` is `true` when `--phone` runs the script again in a phone's window.
 - `before` is `true` when [`--before`](pull-requests.md) runs the script on the older version of your app.
