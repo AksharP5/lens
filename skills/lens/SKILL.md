@@ -7,7 +7,7 @@ description: Film a web app with Lens, from a short Playwright script. Use when 
 
 Lens runs a Playwright script against a real app and makes a finished clip: it moves the pointer, types, zooms, holds and adds captions. You write what happens, and Lens decides how it looks.
 
-If `lens` isn't on the PATH, build it as https://github.com/AksharP5/lens#get-started says. The project being filmed needs `playwright` installed and its Chromium.
+If `lens` isn't on the PATH, install it as https://github.com/AksharP5/lens#get-started says. The project being filmed needs `playwright` installed and its Chromium.
 
 ## 1. Pick one flow
 

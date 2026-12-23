@@ -41,21 +41,21 @@ Lens is written in [Blood](https://github.com/anomalyco/blood). The planner, the
 
 ## Get started
 
-You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, ffmpeg, and Node 22.18 or newer.
-
 ```sh
-git clone https://github.com/AksharP5/lens && cd lens
-blood pkg fetch
-blood build -o lens
+curl -fsSL https://raw.githubusercontent.com/AksharP5/lens/main/install.sh | sh
 ```
 
-Then, in the project you want to film, with `lens` on your `PATH`:
+This puts one file, `lens`, in `~/.local/bin`, after checking it against the release's SHA-256. You also need ffmpeg, and Node 22.18 or newer.
+
+Then, in the project you want to film:
 
 ```sh
 npm install -D playwright
 npx playwright install chromium
 lens film demo.js
 ```
+
+To build it yourself, install [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, clone this repository, and run `blood pkg fetch && blood build -o lens`.
 
 [Demo scripts](docs/scripts.md) covers logins, sliders, dragging, setup off camera and what can't be filmed. [examples/tracker](examples/tracker/demo.ts) is the script behind the clip above.
 
